@@ -120,7 +120,9 @@ func extractDataFromTSPInstanceRow(row []string) (numCities int, dist [][]float6
 		cityCoords[city][1] = colValue
 	}
 	// calculate distance matrix
+	dist = make([][]float64, numCities)
 	for i := 0; i < numCities; i++ {
+		dist[i] = make([]float64, numCities)
 		for j := i + 1; j < numCities; j++ {
 			d := math.Hypot(cityCoords[i][0]-cityCoords[j][0], cityCoords[i][1]-cityCoords[j][1]) // calculating hypotenuse as the best way to efficiently compute sqrt
 			dist[i][j] = d
