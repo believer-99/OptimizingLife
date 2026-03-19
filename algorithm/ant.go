@@ -32,10 +32,14 @@ func (a *Ant) MakeRoute(startCity int, tsp *problem.TSP, p *Pheromone, params *c
 	nextCity := startCity
 	numCities := tsp.NumCities
 	a.Route = append(a.Route, startCity)
+	a.Visited[startCity] = true // mark start city as visited initially
+	visitedCount := 1           // track number of visited cities
 	for i := range numCities {
-		a.Visited[i] = false // no city visited yet
+		if i != startCity {
+			a.Visited[i] = false // mark other cities as not visited
+		}
 	}
-	for !a.Visited[startCity] {
+	for visitedCount < numCities {
 		q := rand.Float64()
 		// move towards convergence
 		if q <= params.Q0 {
@@ -60,10 +64,13 @@ func (a *Ant) MakeRoute(startCity int, tsp *problem.TSP, p *Pheromone, params *c
 		}
 		// update all parameters once the nextCity is finalised - the path, pathlength, and update the currentcity
 		a.RouteLength += tsp.GetDistance(currCity, nextCity)
-		a.Visited[nextCity] = false
+		a.Visited[nextCity] = true
 		a.Route = append(a.Route, nextCity)
+		visitedCount++
 		currCity = nextCity
 	}
+	// Add the distance from last city back to starting city to complete the tour
+	a.RouteLength += tsp.GetDistance(currCity, startCity)
 	return a.RouteLength, a.Route
 }
 
@@ -73,7 +80,10 @@ func (a *Ant) computeNextCity(currentCity int, numCities int, tsp *problem.TSP, 
 	sumProbCity := 0.0 // to compute probability of each city to be the next city
 	val := make([]float64, numCities)
 	probCity := make([]float64, numCities)
-	for i := 0; i < numCities && i != currentCity; i++ {
+	for i := 0; i < numCities; i++ {
+		if i == currentCity || a.Visited[i] {
+			continue
+		}
 		val[i] = math.Pow(p.PheromoneMatrix[currentCity][i], params.Alpha) * math.Pow(heuristics.GetEta(tsp, currentCity, i), params.Beta)
 		if val[i] > maxVal {
 			maxVal = val[i]

@@ -22,7 +22,7 @@ func SolveTSP(tsp *problem.TSP, params *config.ACSParams, tau0 float64) (bestRou
 			a := NewAnt(numCities)
 			startCity := rand.Intn(numCities) // choose a random start city for every ant - 0 to numCities - 1
 			routeLength, route := a.MakeRoute(startCity, tsp, p, params)
-			if routeLength > bestRouteLength {
+			if routeLength < bestRouteLength {
 				bestRouteLength = routeLength
 				bestRoute = route
 			}

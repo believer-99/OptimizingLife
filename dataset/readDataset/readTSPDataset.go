@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"os"
 	"strconv"
@@ -13,13 +12,14 @@ import (
 
 // currently only focusing on reading one TSP problem at a time and returning its distance matrix, best route and total distance
 func ReadOneTSPInstanceId(instanceId int) (numCities int, dist [][]float64, bestRouteLength float64, err error) {
-	file, err := os.Open("/dataset/TSPLIB/tsp_dataset.csv")
+	file, err := os.Open("dataset/TSPLIB/tsp_dataset.csv")
 	if err != nil {
 		fmt.Println("Error while opening file:", err)
 		return
 	}
 	defer file.Close()
 	reader := csv.NewReader(file)
+	reader.Read() // Skip header row
 	// linear scan for instanceId --> may not be the best but okay
 	for {
 		rowData, err := reader.Read()
@@ -37,6 +37,9 @@ func ReadOneTSPInstanceId(instanceId int) (numCities int, dist [][]float64, best
 		}
 		if rowInstanceId == instanceId {
 			numCities, dist, bestRouteLength, err = extractDataFromInstanceIdRow(rowData)
+			if err != nil {
+				return 0, nil, 0.0, err // Propagate the error instead of crashing
+			}
 			break
 		}
 	}
@@ -51,7 +54,7 @@ func extractDataFromInstanceIdRow(row []string) (numCities int, dist [][]float64
 	distStr := row[3]
 	err = json.Unmarshal([]byte(distStr), &dist) // treating distMatrix String as Json , then parsing it as bytes due to mutability and then mapping it to dist
 	if err != nil {
-		log.Fatal("Matrix parse error:", err)
+		return 0, nil, 0.0, fmt.Errorf("matrix parse error: %w", err)
 	}
 	// row[4] --> best route category - need to figure out what
 	bestRouteLength, err = strconv.ParseFloat(row[5], 64)
@@ -62,13 +65,14 @@ func extractDataFromInstanceIdRow(row []string) (numCities int, dist [][]float64
 }
 
 func ReadOneTSPInstance(instanceName string) (numCities int, dist [][]float64, bestRouteLength float64, err error) {
-	file, err := os.Open("/dataset/TSPLIB/tsp_instances_dataset.csv")
+	file, err := os.Open("dataset/TSPLIB/tsp_instances_dataset.csv")
 	if err != nil {
 		fmt.Println("Error while opening file:", err)
 		return
 	}
 	defer file.Close()
 	reader := csv.NewReader(file)
+	reader.Read() // Skip header row
 	// linear scan for instance name
 	for {
 		rowData, err := reader.Read()
@@ -83,6 +87,9 @@ func ReadOneTSPInstance(instanceName string) (numCities int, dist [][]float64, b
 		rowInstanceId := rowData[0]
 		if rowInstanceId == instanceName {
 			numCities, dist, bestRouteLength, err = extractDataFromTSPInstanceRow(rowData)
+			if err != nil {
+				return 0, nil, 0.0, err // Propagate the error instead of crashing
+			}
 			break
 		}
 	}
