@@ -16,7 +16,8 @@ func main() {
 	// currently having input based dist matrix and .csv both for convenience --> later would shift just to .csv
 	var numCities, choice int
 	var dist [][]float64
-	fmt.Println("Enter 1 for manual input, \n 2 for reading data from tsp_dataset \n 3 for reading from tsp_instances_dataset")
+	var tsp *problem.TSP
+	fmt.Println("Enter 1 for manual input, \n 2 for reading data from TSPLIB dataset")
 	fmt.Scan(&choice)
 	switch choice {
 	case 1:
@@ -31,43 +32,31 @@ func main() {
 					fmt.Scanf("%f", &dist[i][j])
 				}
 			}
+			tsp = problem.NewTSP(dist, "EUC_2D", "manual", numCities)
 		}
 	case 2:
 		{
-			var instanceId int
-			var actualBestRouteLength float64
-			var err error
-			fmt.Println("Enter the instance_id: ")
-			fmt.Scan(&instanceId)
-			numCities, dist, actualBestRouteLength, err = readDatset.ReadOneTSPInstanceId(instanceId)
-			if err != nil {
-				fmt.Println(err)
-			}
-			fmt.Printf(" The Actual Best Route Length: %f", actualBestRouteLength)
-		}
-	case 3:
-		{
-			var instanceName string
-			var actualBestRouteLength float64
+			var instanceName, edgeWeightType, TSPName string
+			var actualBestSolution float64
 			var err error
 			fmt.Println("Enter the instance Name: ")
 			fmt.Scan(&instanceName)
-			numCities, dist, actualBestRouteLength, err = readDatset.ReadOneTSPInstance(instanceName)
+			dist, edgeWeightType, numCities, TSPName, actualBestSolution, err = readDatset.ParseOneTSPInstance(instanceName)
 			if err != nil {
 				fmt.Println(err)
 			}
-			fmt.Printf(" The Actual Best Route Length: %f", actualBestRouteLength)
+			tsp = problem.NewTSP(dist, edgeWeightType, TSPName, numCities)
+			fmt.Printf(" The Actual Best Solution: %f \n", actualBestSolution)
 		}
 	}
-	tsp := problem.NewTSP(dist, numCities)
 	bestRoute, bestRouteLength := algorithm.SolveTSP(tsp, params, tau0)
-	fmt.Printf(" The best Route Length by Solver: %f  \n", bestRouteLength)
+	fmt.Printf(" The number of cities: %d \n best Route Length by Solver: %f  \n", numCities, bestRouteLength)
 	fmt.Println(" The best Route discovered: ")
 	for _, city := range bestRoute {
-		fmt.Printf("%d ->", city+1)
+		fmt.Printf("%d ->", city)
 	}
 	// Print the return edge to starting city
 	if len(bestRoute) > 0 {
-		fmt.Printf("%d", bestRoute[0]+1)
+		fmt.Printf("%d", bestRoute[0])
 	}
 }

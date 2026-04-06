@@ -1,140 +1,134 @@
 package readDatset
 
 import (
-	"encoding/csv"
-	"encoding/json"
+	"bufio"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"strconv"
+	"strings"
 )
 
-// currently only focusing on reading one TSP problem at a time and returning its distance matrix, best route and total distance
-func ReadOneTSPInstanceId(instanceId int) (numCities int, dist [][]float64, bestRouteLength float64, err error) {
-	file, err := os.Open("dataset/TSPLIB/tsp_dataset.csv")
+type CoordPair struct {
+	X float64
+	Y float64
+}
+
+func ParseOneTSPInstance(instanceName string) (dist [][]float64, edgeWeightType string, numCities int, TSPName string, bestSolution float64, err error) {
+	file, err := os.Open("dataset/TSPLIB/" + instanceName + ".tsp")
 	if err != nil {
-		fmt.Println("Error while opening file:", err)
+		fmt.Println("Error while opening file (Check Instance Name Again!):", err)
 		return
 	}
 	defer file.Close()
-	reader := csv.NewReader(file)
-	reader.Read() // Skip header row
-	// linear scan for instanceId --> may not be the best but okay
-	for {
-		rowData, err := reader.Read()
-		if err == io.EOF {
-			fmt.Println("End of File error!")
-			return 0, nil, 0.0, err
+	scanner := bufio.NewScanner(file)
+	// To check for start of city coordinates
+	readingNodes := false
+	var cityCoords []CoordPair
+
+	for scanner.Scan() {
+		// remove extra white spaces
+		line := strings.TrimSpace(scanner.Text())
+
+		if line == "" {
+			continue
 		}
-		if err != nil {
-			fmt.Println(" Error while reading the file!")
-			return 0, nil, 0.0, err
+		// The coordinates start
+		if line == "NODE_COORD_SECTION" {
+			readingNodes = true
+			continue
 		}
-		rowInstanceId, err := strconv.Atoi(rowData[0])
-		if err != nil {
-			return 0, nil, 0.0, err
-		}
-		if rowInstanceId == instanceId {
-			numCities, dist, bestRouteLength, err = extractDataFromInstanceIdRow(rowData)
-			if err != nil {
-				return 0, nil, 0.0, err // Propagate the error instead of crashing
-			}
+
+		if line == "EOF" {
 			break
 		}
+
+		if !readingNodes {
+			// Name: d657
+			parts := strings.SplitN(line, ":", 2)
+			if len(parts) < 2 {
+				continue
+			}
+
+			key := strings.TrimSpace(parts[0])
+			value := strings.TrimSpace(parts[1])
+
+			switch key {
+			case "NAME":
+				TSPName = value
+			// not storing Type = TSP and comment (not required)
+			case "TYPE":
+				continue
+			case "COMMENT":
+				continue
+			case "DIMENSION":
+				numCities, _ = strconv.Atoi(value)
+				cityCoords = make([]CoordPair, numCities)
+			case "EDGE_WEIGHT_TYPE":
+				// Euclidean or Ceil Euclidean or Matrix or Geo or Special distance function
+				edgeWeightType = value
+			}
+		} else {
+			var cityNo int
+			var x, y float64
+			fmt.Sscanf(line, "%d %f %f", &cityNo, &x, &y)
+			cityCoords[cityNo-1] = CoordPair{x, y}
+		}
 	}
-	return numCities, dist, bestRouteLength, nil
+	dist = computeDistanceMatrix(cityCoords)
+	bestSolution, err = readSolutionForTSPInstance(instanceName)
+	return
 }
 
-func extractDataFromInstanceIdRow(row []string) (numCities int, dist [][]float64, bestRouteLength float64, err error) {
-	numCities, err = strconv.Atoi(row[1])
-	if err != nil {
-		return 0, nil, 0.0, err
+func computeDistanceMatrix(cityCoords []CoordPair) (dist [][]float64) {
+	n := len(cityCoords)
+
+	dist = make([][]float64, n)
+	for i := range n {
+		dist[i] = make([]float64, n)
 	}
-	distStr := row[3]
-	err = json.Unmarshal([]byte(distStr), &dist) // treating distMatrix String as Json , then parsing it as bytes due to mutability and then mapping it to dist
-	if err != nil {
-		return 0, nil, 0.0, fmt.Errorf("matrix parse error: %w", err)
+
+	for i := range n {
+		for j := range n {
+			dx := cityCoords[i].X - cityCoords[j].X
+			dy := cityCoords[i].Y - cityCoords[j].Y
+
+			dist[i][j] = math.Sqrt(dx*dx + dy*dy)
+		}
 	}
-	// row[4] --> best route category - need to figure out what
-	bestRouteLength, err = strconv.ParseFloat(row[5], 64)
-	if err != nil {
-		return 0, nil, 0.0, err
-	}
-	return numCities, dist, bestRouteLength, nil
+	return
 }
 
-func ReadOneTSPInstance(instanceName string) (numCities int, dist [][]float64, bestRouteLength float64, err error) {
-	file, err := os.Open("dataset/TSPLIB/tsp_instances_dataset.csv")
+func readSolutionForTSPInstance(instanceName string) (bestSolution float64, err error) {
+	file, err := os.Open("dataset/solutions/TSP/solutions.txt")
 	if err != nil {
-		fmt.Println("Error while opening file:", err)
+		fmt.Println("Error while opening file (Check Instance Name Again!):", err)
 		return
 	}
 	defer file.Close()
-	reader := csv.NewReader(file)
-	reader.Read() // Skip header row
-	// linear scan for instance name
-	for {
-		rowData, err := reader.Read()
-		if err == io.EOF {
-			fmt.Println("End of File error!")
-			return 0, nil, 0.0, err
-		}
-		if err != nil {
-			fmt.Println(" Error while reading the file!")
-			return 0, nil, 0.0, err
-		}
-		rowInstanceId := rowData[0]
-		if rowInstanceId == instanceName {
-			numCities, dist, bestRouteLength, err = extractDataFromTSPInstanceRow(rowData)
-			if err != nil {
-				return 0, nil, 0.0, err // Propagate the error instead of crashing
-			}
-			break
-		}
-	}
-	return numCities, dist, bestRouteLength, err
-}
+	scanner := bufio.NewScanner(file)
 
-func extractDataFromTSPInstanceRow(row []string) (numCities int, dist [][]float64, bestRouteLength float64, err error) {
-	numCities, err = strconv.Atoi(row[1])
-	if err != nil {
-		return 0, nil, 0.0, err
-	}
-	bestRouteLength, err = strconv.ParseFloat(row[2], 64)
-	if err != nil {
-		return 0, nil, 0.0, err
-	}
-	// row[3] --> best route category - need to figure out what
-	// from row[4] till row[4+(numCities)*2 - 1] are the city coordinates
-	cnt := 4
-	cityCoords := make([][]float64, numCities)
-	for i := range numCities {
-		cityCoords[i] = make([]float64, 2)
-	}
-	for city := 1; city <= numCities; city++ {
-		rowValue, err := strconv.ParseFloat(row[cnt], 64)
-		if err != nil {
-			return 0, nil, 0.0, err
+	for scanner.Scan() {
+		// remove extra white spaces
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
 		}
-		cnt++
-		colValue, err := strconv.ParseFloat(row[cnt], 64)
-		if err != nil {
-			return 0, nil, 0.0, err
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) < 2 {
+			continue
 		}
-		cnt++
-		cityCoords[city][0] = rowValue
-		cityCoords[city][1] = colValue
-	}
-	// calculate distance matrix
-	dist = make([][]float64, numCities)
-	for i := 0; i < numCities; i++ {
-		dist[i] = make([]float64, numCities)
-		for j := i + 1; j < numCities; j++ {
-			d := math.Hypot(cityCoords[i][0]-cityCoords[j][0], cityCoords[i][1]-cityCoords[j][1]) // calculating hypotenuse as the best way to efficiently compute sqrt
-			dist[i][j] = d
-			dist[j][i] = d // Mirroring optimization
+
+		key := strings.TrimSpace(parts[0])
+		value := strings.TrimSpace(parts[1])
+		if key == instanceName {
+			bestSolution, err = strconv.ParseFloat(value, 64)
+			if err != nil {
+				fmt.Println("Error while Parsing bestRouteLength in Solutions")
+				break
+			}
+			return
 		}
 	}
-	return numCities, dist, bestRouteLength, nil
+	return math.MaxFloat64, err
 }

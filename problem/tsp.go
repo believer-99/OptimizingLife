@@ -1,15 +1,19 @@
 package problem
 
 type TSP struct {
-	Distance  [][]float64
-	NumCities int
+	Distance       [][]float64
+	EdgeWeightType string
+	Name           string
+	NumCities      int
 }
 
 // To create a new TSP Problem
-func NewTSP(dist [][]float64, numCities int) (tsp *TSP) {
+func NewTSP(dist [][]float64, edgeWeightType string, name string, numCities int) (tsp *TSP) {
 	return &TSP{
-		Distance:  dist,
-		NumCities: numCities,
+		Distance:       dist,
+		EdgeWeightType: edgeWeightType,
+		Name:           name,
+		NumCities:      numCities,
 	}
 }
 

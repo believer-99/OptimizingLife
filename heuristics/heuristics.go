@@ -14,5 +14,5 @@ type Heuristics struct {
 // }
 
 func GetEta(tsp *problem.TSP, i int, j int) float64 {
-	return 1 / (tsp.Distance[i][j])
+	return 1 / (tsp.GetDistance(i, j))
 }
