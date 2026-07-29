@@ -49,14 +49,15 @@ func main() {
 			fmt.Printf(" The Actual Best Solution: %f \n", actualBestSolution)
 		}
 	}
+	fmt.Print("Please wait till the TSP solver solves the Problem :)")
 	bestRoute, bestRouteLength := algorithm.SolveTSP(tsp, params, tau0)
 	fmt.Printf(" The number of cities: %d \n best Route Length by Solver: %f  \n", numCities, bestRouteLength)
-	fmt.Println(" The best Route discovered: ")
-	for _, city := range bestRoute {
-		fmt.Printf("%d ->", city)
-	}
-	// Print the return edge to starting city
-	if len(bestRoute) > 0 {
-		fmt.Printf("%d", bestRoute[0])
-	}
+	// fmt.Println(" The best Route discovered: ")
+	// for _, city := range bestRoute {
+	// 	fmt.Printf("%d ->", city)
+	// }
+	// // Print the return edge to starting city
+	// if len(bestRoute) > 0 {
+	// 	fmt.Printf("%d", bestRoute[0])
+	// }
 }
