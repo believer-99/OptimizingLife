@@ -10,6 +10,7 @@ import (
 // It solves the TSP for each agent individually based on their allocated cities.
 func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64) (bestRoutes [][]int, bestRouteLength float64) {
 	bestRoutes = make([][]int, len(agents))
+	bestRouteLength = 0
 	for k, ag := range agents {
 		cityMap := cityMaps[k]
 		numCities := ag.NumCitiesAllocated
