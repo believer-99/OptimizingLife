@@ -24,13 +24,14 @@ type CoordPair struct {
 
 func ParseOneTSPInstance(instanceName string) (
 	dist [][]float64,
+	cityCoords []CoordPair,
 	edgeWeightType string,
 	numCities int,
 	TSPName string,
 	bestSolution float64,
 	err error,
 ) {
-	dist, edgeWeightType, numCities, TSPName, err = readTSPInstanceData(instanceName)
+	dist, cityCoords, edgeWeightType, numCities, TSPName, err = readTSPInstanceData(instanceName)
 	if err != nil {
 		return
 	}
@@ -43,6 +44,7 @@ func ParseOneTSPInstance(instanceName string) (
 // the NODE_COORD_SECTION, then builds and returns the distance matrix.
 func readTSPInstanceData(instanceName string) (
 	dist [][]float64,
+	cityCoords []CoordPair,
 	edgeWeightType string,
 	numCities int,
 	TSPName string,
@@ -63,7 +65,6 @@ func readTSPInstanceData(instanceName string) (
 	// bufio.Scanner reads one line at a time without loading the whole file
 	scanner := bufio.NewScanner(file)
 	readingNodes := false
-	var cityCoords []CoordPair
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

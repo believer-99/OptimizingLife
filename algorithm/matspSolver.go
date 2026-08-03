@@ -1,0 +1,58 @@
+package algorithm
+
+import (
+	"github.com/believer-99/MTP/agent"
+	"github.com/believer-99/MTP/config"
+	"github.com/believer-99/MTP/problem"
+)
+
+// SolveMATSP takes the original TSP problem, the agents, and their city maps.
+// It solves the TSP for each agent individually based on their allocated cities.
+func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64) (bestRoutes [][]int, bestRouteLength float64) {
+	bestRoutes = make([][]int, len(agents))
+	for k, ag := range agents {
+		cityMap := cityMaps[k]
+		numCities := ag.NumCitiesAllocated
+
+		if numCities <= 1 {
+			// If 0 or 1 city is allocated, handle trivially
+			if numCities == 1 {
+				ag.BestRoute = []int{cityMap[0]}
+				ag.BestRouteLength = 0
+			}
+			continue
+		}
+
+		// Create a sub-distance matrix for this agent's allocated cities
+		subDist := make([][]float64, numCities)
+		for i := 0; i < numCities; i++ {
+			subDist[i] = make([]float64, numCities)
+			for j := 0; j < numCities; j++ {
+				origI := cityMap[i]
+				origJ := cityMap[j]
+				subDist[i][j] = originalTSP.Distance[origI][origJ]
+			}
+		}
+
+		// Create a sub-TSP problem
+		subTSP := problem.NewTSP(subDist, originalTSP.EdgeWeightType, originalTSP.Name+"_sub", numCities)
+
+		// Solve the TSP for this agent using the existing SolveTSP function
+		localBestRoute, localBestRouteLength := SolveTSP(subTSP, params, tau0)
+
+		// Map the local route back to original 0-based city indices
+		globalBestRoute := make([]int, len(localBestRoute))
+		for i, localCity := range localBestRoute {
+			globalBestRoute[i] = cityMap[localCity]
+		}
+
+		// Update agent's properties
+		ag.BestRoute = globalBestRoute
+		ag.BestRouteLength = localBestRouteLength
+
+		// Update bestRoutes
+		bestRoutes[k] = globalBestRoute
+		bestRouteLength += localBestRouteLength
+	}
+	return bestRoutes, bestRouteLength
+}

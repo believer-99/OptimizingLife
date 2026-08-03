@@ -8,7 +8,7 @@ import (
 	"github.com/believer-99/MTP/problem"
 )
 
-// controller of the algorithm - create ants, run iterations, track best solutions, apply global update
+// controller of the Single TSP algorithm - create ants, run iterations, track best solutions, apply global update
 func SolveTSP(tsp *problem.TSP, params *config.ACSParams, tau0 float64) (bestRoute []int, bestRouteLength float64) {
 	bestRoute = make([]int, 0)
 	bestRouteLength = math.MaxFloat64 // intially giving a large value to bestLength so that min operation can be successfully performed
