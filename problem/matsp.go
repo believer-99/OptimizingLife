@@ -6,6 +6,7 @@ type MATSP struct {
 	Name           string
 	NumCities      int
 	NumAgents      int
+	sharedCities   map[int][]int // Map of agentID to their shared cities
 }
 
 func NewMATSP(dist [][]float64, edgeWeightType string, name string, numCities int, numAgents int) (matsp *MATSP) {
@@ -15,5 +16,6 @@ func NewMATSP(dist [][]float64, edgeWeightType string, name string, numCities in
 		Name:           name,
 		NumCities:      numCities,
 		NumAgents:      numAgents,
+		sharedCities:   make(map[int][]int),
 	}
 }

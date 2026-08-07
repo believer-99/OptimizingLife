@@ -6,54 +6,71 @@ import (
 	"github.com/believer-99/MTP/problem"
 )
 
+func CreateSubDistanceMatrix(cityMap map[int]int, ag agent.Agent, originalTSP *problem.MATSP) [][]float64 {
+	numCities := ag.NumCitiesAllocated
+	subDist := make([][]float64, numCities)
+	for i := 0; i < numCities; i++ {
+		subDist[i] = make([]float64, numCities)
+		for j := 0; j < numCities; j++ {
+			origI := cityMap[i]
+			origJ := cityMap[j]
+			subDist[i][j] = originalTSP.Distance[origI][origJ]
+		}
+	}
+
+	return subDist
+}
+
 // SolveMATSP takes the original TSP problem, the agents, and their city maps.
 // It solves the TSP for each agent individually based on their allocated cities.
-func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64) (bestRoutes [][]int, bestRouteLength float64) {
-	bestRoutes = make([][]int, len(agents))
-	bestRouteLength = 0
-	for k, ag := range agents {
-		cityMap := cityMaps[k]
-		numCities := ag.NumCitiesAllocated
+func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]agent.Agent) (bestRoutes [][]int, bestRouteLength float64) {
+	problemBestRoutes := make([][]int, len(agents))
+	problemBestRouteLength := 0.0
+	for numIteration := 0; numIteration < params.NumIterations; numIteration++ {
+		bestRoutes = make([][]int, len(agents))
+		bestRouteLength := 0.0
+		for k, ag := range agents {
+			cityMap := cityMaps[k]
+			numCities := ag.NumCitiesAllocated
 
-		if numCities <= 1 {
-			// If 0 or 1 city is allocated, handle trivially
-			if numCities == 1 {
-				ag.BestRoute = []int{cityMap[0]}
-				ag.BestRouteLength = 0
+			if numCities <= 1 {
+				// If 0 or 1 city is allocated, handle trivially
+				if numCities == 1 {
+					ag.BestRoute = []int{cityMap[0]}
+					ag.BestRouteLength = 0
+				}
+				continue
 			}
-			continue
-		}
 
-		// Create a sub-distance matrix for this agent's allocated cities
-		subDist := make([][]float64, numCities)
-		for i := 0; i < numCities; i++ {
-			subDist[i] = make([]float64, numCities)
-			for j := 0; j < numCities; j++ {
-				origI := cityMap[i]
-				origJ := cityMap[j]
-				subDist[i][j] = originalTSP.Distance[origI][origJ]
+			// Create a sub-distance matrix for this agent's allocated cities
+			subDist := CreateSubDistanceMatrix(cityMap, ag, originalTSP)
+
+			// Create a sub-TSP problem
+			subTSP := problem.NewTSP(subDist, originalTSP.EdgeWeightType, originalTSP.Name+"_sub", numCities)
+
+			// Solve the TSP for this agent using the existing SolveTSP function
+			localBestRoute, localBestRouteLength := SolveTSP(subTSP, params, tau0)
+
+			// Map the local route back to original 0-based city indices
+			globalBestRoute := make([]int, len(localBestRoute))
+			for i, localCity := range localBestRoute {
+				globalBestRoute[i] = cityMap[localCity]
 			}
+
+			// Update agent's properties for that iteration
+			ag.BestRoute = globalBestRoute
+			ag.BestRouteLength = localBestRouteLength
+
+			// Update bestRoutes for that iteration
+			bestRoutes[k] = globalBestRoute
+			bestRouteLength += localBestRouteLength
 		}
-
-		// Create a sub-TSP problem
-		subTSP := problem.NewTSP(subDist, originalTSP.EdgeWeightType, originalTSP.Name+"_sub", numCities)
-
-		// Solve the TSP for this agent using the existing SolveTSP function
-		localBestRoute, localBestRouteLength := SolveTSP(subTSP, params, tau0)
-
-		// Map the local route back to original 0-based city indices
-		globalBestRoute := make([]int, len(localBestRoute))
-		for i, localCity := range localBestRoute {
-			globalBestRoute[i] = cityMap[localCity]
+		// calculate possible transfer of cities for all shared cities
+		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap)
+		if problemBestRouteLength == 0 || bestRouteLength < problemBestRouteLength {
+			problemBestRouteLength = bestRouteLength
+			problemBestRoutes = bestRoutes
 		}
-
-		// Update agent's properties
-		ag.BestRoute = globalBestRoute
-		ag.BestRouteLength = localBestRouteLength
-
-		// Update bestRoutes
-		bestRoutes[k] = globalBestRoute
-		bestRouteLength += localBestRouteLength
 	}
-	return bestRoutes, bestRouteLength
+	return problemBestRoutes, problemBestRouteLength
 }

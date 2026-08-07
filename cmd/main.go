@@ -31,17 +31,18 @@ func main() {
 	fmt.Println("Enter the number of agents: ")
 	fmt.Scan(&numAgents)
 
-	centroids, _, err := algorithm.ClusterFCM(cityCoords, numAgents)
+	centroids, memValues, err := algorithm.ClusterFCM(cityCoords, numAgents)
 	if err != nil {
 		fmt.Println("Unable to cluster cities:", err)
 		return
 	}
 	matsp = problem.NewMATSP(dist, edgeWeightType, TSPName, numCities, numAgents)
+	sharedCities := algorithm.CalculateSharedCities(matsp, memValues)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
-	agents, cityMaps := agent.AgentClusterAllocation(clusters)
+	agents, cityMaps, CityAgentMap := agent.AgentClusterAllocation(clusters)
 	fmt.Printf(" The Actual Best Solution: %f \n", actualBestSolution)
 	fmt.Print("Please wait till the TSP solver solves the Problem!")
-	bestRoutes, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0)
+	bestRoutes, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap)
 	fmt.Printf("The Best Solution found by MATSP Solver: %f \n", bestRouteLength)
 	fmt.Printf("The Best Route: %v \n", bestRoutes)
 
