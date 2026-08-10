@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/believer-99/MTP/agent"
+	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/problem"
 )
 
@@ -101,19 +102,21 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 	return bestRoute
 }
 
-func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []agent.Agent, CityAgentMap map[int]agent.Agent) map[int]agent.Agent {
+func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []agent.Agent, CityAgentMap map[int]agent.Agent, params *config.ACSParams) map[int]agent.Agent {
 	for cityNum, agentIDs := range sharedCities {
 		// For each city that is shared between multiple agents, we need to decide which agent will be allocated this city.
 		currentAgentAllocated := CityAgentMap[cityNum]
 		currentRoute := append([]int(nil), currentAgentAllocated.BestRoute...)
 		currentRouteWithoutCity := removeCityFromRoute(currentRoute, cityNum)
 		currentRouteLengthWithoutCity := routeLengthForRoute(currentRouteWithoutCity, matsp)
+		bestAgentForCity := currentAgentAllocated
+		bestAgentLength := math.MaxFloat64 // to compare which agent gives least cost after adding the shared city to its route
 		for _, agentID := range agentIDs {
 			if agentID == currentAgentAllocated.AgentID {
 				continue
 			}
 
-			for _, ag := range agents {
+			for _, ag := range agents { // loop to check for which agent we are calculating the new allocation --> need AgentID to identify
 				if ag.AgentID != agentID {
 					continue
 				}
@@ -122,15 +125,35 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 				candidateRouteWithCity := insertCityIntoBestPosition(candidateRoute, cityNum, matsp)
 				candidateRouteLengthWithCity := routeLengthForRoute(candidateRouteWithCity, matsp)
 
-				// Compare the total cost change
+				// Compare the total cost change and check if this is the best agent for this city
 				if currentRouteLengthWithoutCity+candidateRouteLengthWithCity <
 					currentAgentAllocated.BestRouteLength+ag.BestRouteLength {
-					ag.AllocatedCities = append(ag.AllocatedCities, cityNum)
-					CityAgentMap[cityNum] = ag
-					currentAgentAllocated.AllocatedCities = removeCityFromRoute(currentAgentAllocated.AllocatedCities, cityNum)
+					if bestAgentLength > currentRouteLengthWithoutCity+candidateRouteLengthWithCity {
+						bestAgentLength = currentRouteLengthWithoutCity + candidateRouteLengthWithCity // just a parameter to compare and decide which agent would suit the best
+						bestAgentForCity = ag
+					}
 				}
 				break
 			}
+		}
+		if bestAgentForCity.AgentID == currentAgentAllocated.AgentID {
+			continue
+		}
+		// After Finding the Best Agent for the shared city --> we update the allocations
+		bestAgentForCity.AllocatedCities = append(bestAgentForCity.AllocatedCities, cityNum)
+		CityAgentMap[cityNum] = bestAgentForCity
+		currentAgentAllocated.AllocatedCities = removeCityFromRoute(currentAgentAllocated.AllocatedCities, cityNum)
+
+		k := params.K
+		// Implicit Transfer of Pheromones (Bidirectional atm)
+		currentAgentPheromoneMatrix := currentAgentAllocated.PheromoneMatrixPointer.PheromoneMatrix
+		newAllocatedAgentPheromoneMatrix := bestAgentForCity.PheromoneMatrixPointer.PheromoneMatrix
+		for AdjCity := 0; AdjCity < matsp.NumCities; AdjCity++ {
+			if AdjCity == cityNum {
+				continue
+			}
+			newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] = k*newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] + (1-k)*currentAgentPheromoneMatrix[cityNum][AdjCity]
+			newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] = k*newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] + (1-k)*currentAgentPheromoneMatrix[AdjCity][cityNum]
 		}
 	}
 	return CityAgentMap

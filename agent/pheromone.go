@@ -1,4 +1,4 @@
-package algorithm
+package agent
 
 import (
 	"github.com/believer-99/MTP/config"

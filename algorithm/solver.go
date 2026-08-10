@@ -4,17 +4,17 @@ import (
 	"math"
 	"math/rand"
 
+	"github.com/believer-99/MTP/agent"
 	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/problem"
 )
 
 // controller of the Single TSP algorithm - create ants, run iterations, track best solutions, apply global update
-func SolveTSP(tsp *problem.TSP, params *config.ACSParams, tau0 float64) (bestRoute []int, bestRouteLength float64) {
+func SolveTSP(tsp *problem.TSP, params *config.ACSParams, p *agent.Pheromone) (bestRoute []int, bestRouteLength float64) {
 	bestRoute = make([]int, 0)
 	bestRouteLength = math.MaxFloat64 // intially giving a large value to bestLength so that min operation can be successfully performed
 	numAnts := params.NumAnts
 	numCities := tsp.NumCities
-	p := NewPheromone(numCities, tau0) // initialize fresh pheromone matrix for the TSP
 
 	for ant := 1; ant <= numAnts; ant++ {
 		a := NewAnt(numCities)

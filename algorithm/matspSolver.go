@@ -32,24 +32,27 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map
 		for k, ag := range agents {
 			cityMap := cityMaps[k]
 			numCities := ag.NumCitiesAllocated
+			if numIteration == 0 {
+				agents[k].PheromoneMatrixPointer = agent.NewPheromone(numCities, tau0)
+			} // else Implicit Transfer of pheromone matrix from previous iteration since we are using the same pointer
 
 			if numCities <= 1 {
 				// If 0 or 1 city is allocated, handle trivially
 				if numCities == 1 {
-					ag.BestRoute = []int{cityMap[0]}
-					ag.BestRouteLength = 0
+					agents[k].BestRoute = []int{cityMap[0]}
+					agents[k].BestRouteLength = 0
 				}
 				continue
 			}
 
 			// Create a sub-distance matrix for this agent's allocated cities
-			subDist := CreateSubDistanceMatrix(cityMap, ag, originalTSP)
+			subDist := CreateSubDistanceMatrix(cityMap, agents[k], originalTSP)
 
 			// Create a sub-TSP problem
 			subTSP := problem.NewTSP(subDist, originalTSP.EdgeWeightType, originalTSP.Name+"_sub", numCities)
 
 			// Solve the TSP for this agent using the existing SolveTSP function
-			localBestRoute, localBestRouteLength := SolveTSP(subTSP, params, tau0)
+			localBestRoute, localBestRouteLength := SolveTSP(subTSP, params, agents[k].PheromoneMatrixPointer)
 
 			// Map the local route back to original 0-based city indices
 			globalBestRoute := make([]int, len(localBestRoute))
@@ -58,15 +61,15 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map
 			}
 
 			// Update agent's properties for that iteration
-			ag.BestRoute = globalBestRoute
-			ag.BestRouteLength = localBestRouteLength
+			agents[k].BestRoute = globalBestRoute
+			agents[k].BestRouteLength = localBestRouteLength
 
 			// Update bestRoutes for that iteration
 			bestRoutes[k] = globalBestRoute
 			bestRouteLength += localBestRouteLength
 		}
-		// calculate possible transfer of cities for all shared cities
-		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap)
+		// calculate possible transfer of cities for all shared cities and also Implicity transfer Pheromones!
+		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params)
 		if problemBestRouteLength == 0 || bestRouteLength < problemBestRouteLength {
 			problemBestRouteLength = bestRouteLength
 			problemBestRoutes = bestRoutes

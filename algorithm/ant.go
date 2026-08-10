@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand"
 
+	"github.com/believer-99/MTP/agent"
 	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/heuristics"
 	"github.com/believer-99/MTP/problem"
@@ -27,7 +28,7 @@ func NewAnt(numCities int) *Ant {
 	}
 }
 
-func (a *Ant) MakeRoute(startCity int, tsp *problem.TSP, p *Pheromone, params *config.ACSParams) (routeLength float64, route []int) {
+func (a *Ant) MakeRoute(startCity int, tsp *problem.TSP, p *agent.Pheromone, params *config.ACSParams) (routeLength float64, route []int) {
 	currCity := startCity
 	nextCity := startCity
 	numCities := tsp.NumCities
@@ -74,7 +75,7 @@ func (a *Ant) MakeRoute(startCity int, tsp *problem.TSP, p *Pheromone, params *c
 	return a.RouteLength, a.Route
 }
 
-func (a *Ant) computeNextCity(currentCity int, numCities int, tsp *problem.TSP, p *Pheromone, params *config.ACSParams) (int, []float64) {
+func (a *Ant) computeNextCity(currentCity int, numCities int, tsp *problem.TSP, p *agent.Pheromone, params *config.ACSParams) (int, []float64) {
 	maxCity := 0
 	maxVal := 0.0      // to compute argmax (pheromone * distance heuristic)
 	sumProbCity := 0.0 // to compute probability of each city to be the next city
