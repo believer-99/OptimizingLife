@@ -6,7 +6,7 @@ import (
 	"github.com/believer-99/MTP/problem"
 )
 
-func CreateSubDistanceMatrix(cityMap map[int]int, ag agent.Agent, originalTSP *problem.MATSP) [][]float64 {
+func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *problem.MATSP) [][]float64 {
 	numCities := ag.NumCitiesAllocated
 	subDist := make([][]float64, numCities)
 	for i := 0; i < numCities; i++ {
@@ -23,17 +23,22 @@ func CreateSubDistanceMatrix(cityMap map[int]int, ag agent.Agent, originalTSP *p
 
 // SolveMATSP takes the original TSP problem, the agents, and their city maps.
 // It solves the TSP for each agent individually based on their allocated cities.
-func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]agent.Agent) (bestRoutes [][]int, bestRouteLength float64) {
+func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent) (bestRoutes [][]int, bestRouteLength float64) {
 	problemBestRoutes := make([][]int, len(agents))
 	problemBestRouteLength := 0.0
 	for numIteration := 0; numIteration < params.NumIterations; numIteration++ {
 		bestRoutes = make([][]int, len(agents))
 		bestRouteLength := 0.0
 		for k, ag := range agents {
-			cityMap := cityMaps[k]
+			// Make a fresh city map because NewClusterAllocation might have given this agent a new city --> changes indexing in cityMap!
+			cityMap := make(map[int]int)
+			for i, globalCity := range ag.AllocatedCities {
+				cityMap[i] = globalCity
+			}
+			cityMaps[k] = cityMap
 			numCities := ag.NumCitiesAllocated
 			if numIteration == 0 {
-				agents[k].PheromoneMatrixPointer = agent.NewPheromone(numCities, tau0)
+				agents[k].PheromoneMatrixPointer = agent.NewPheromone(originalTSP.NumCities, tau0)
 			} // else Implicit Transfer of pheromone matrix from previous iteration since we are using the same pointer
 
 			if numCities <= 1 {
@@ -52,7 +57,7 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []agent.Agent, cityMaps []map
 			subTSP := problem.NewTSP(subDist, originalTSP.EdgeWeightType, originalTSP.Name+"_sub", numCities)
 
 			// Solve the TSP for this agent using the existing SolveTSP function
-			localBestRoute, localBestRouteLength := SolveTSP(subTSP, params, agents[k].PheromoneMatrixPointer)
+			localBestRoute, localBestRouteLength := SolveTSP(subTSP, params, agents[k].PheromoneMatrixPointer, cityMap)
 
 			// Map the local route back to original 0-based city indices
 			globalBestRoute := make([]int, len(localBestRoute))

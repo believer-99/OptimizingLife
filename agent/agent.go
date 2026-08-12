@@ -9,8 +9,8 @@ type Agent struct {
 	BestRouteLength        float64
 }
 
-func NewAgent(AgentID int, numCities int, allocatedCities []int, P *Pheromone) Agent {
-	return Agent{
+func NewAgent(AgentID int, numCities int, allocatedCities []int, P *Pheromone) *Agent {
+	return &Agent{
 		AgentID:                AgentID,
 		NumCitiesAllocated:     numCities,
 		AllocatedCities:        allocatedCities,

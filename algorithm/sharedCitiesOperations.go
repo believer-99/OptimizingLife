@@ -102,7 +102,7 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 	return bestRoute
 }
 
-func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []agent.Agent, CityAgentMap map[int]agent.Agent, params *config.ACSParams) map[int]agent.Agent {
+func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams) {
 	for cityNum, agentIDs := range sharedCities {
 		// For each city that is shared between multiple agents, we need to decide which agent will be allocated this city.
 		currentAgentAllocated := CityAgentMap[cityNum]
@@ -141,10 +141,12 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 		}
 		// After Finding the Best Agent for the shared city --> we update the allocations
 		bestAgentForCity.AllocatedCities = append(bestAgentForCity.AllocatedCities, cityNum)
+		bestAgentForCity.NumCitiesAllocated = len(bestAgentForCity.AllocatedCities)
 		CityAgentMap[cityNum] = bestAgentForCity
 		currentAgentAllocated.AllocatedCities = removeCityFromRoute(currentAgentAllocated.AllocatedCities, cityNum)
+		currentAgentAllocated.NumCitiesAllocated = len(currentAgentAllocated.AllocatedCities)
 
-		k := params.K
+		kappa := params.Kappa
 		// Implicit Transfer of Pheromones (Bidirectional atm)
 		currentAgentPheromoneMatrix := currentAgentAllocated.PheromoneMatrixPointer.PheromoneMatrix
 		newAllocatedAgentPheromoneMatrix := bestAgentForCity.PheromoneMatrixPointer.PheromoneMatrix
@@ -152,9 +154,8 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 			if AdjCity == cityNum {
 				continue
 			}
-			newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] = k*newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] + (1-k)*currentAgentPheromoneMatrix[cityNum][AdjCity]
-			newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] = k*newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] + (1-k)*currentAgentPheromoneMatrix[AdjCity][cityNum]
+			newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] = kappa*newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] + (1-kappa)*currentAgentPheromoneMatrix[cityNum][AdjCity]
+			newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] = kappa*newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] + (1-kappa)*currentAgentPheromoneMatrix[AdjCity][cityNum]
 		}
 	}
-	return CityAgentMap
 }

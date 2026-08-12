@@ -35,19 +35,23 @@ func (p *Pheromone) LocalUpdate(i int, j int, params *config.ACSParams) {
 
 the edges in best route undergo evaporation + a small constant favourism
 */
-func (p *Pheromone) GlobalUpdate(bestRoute []int, lenBestRoute float64, params *config.ACSParams) {
+func (p *Pheromone) GlobalUpdate(bestRoute []int, lenBestRoute float64, params *config.ACSParams, cityMap map[int]int) {
 	numCities := len(p.PheromoneMatrix)
 	for i := range numCities {
 		for j := range numCities {
 			p.PheromoneMatrix[i][j] = (1 - params.Rho) * p.PheromoneMatrix[i][j]
 		}
 	}
-	// updating best route edges
+	// updating best route edges via the cityMap to account for the translation from 0-based local indexing to global indexing
+	if len(bestRoute) == 0 {
+		return
+	}
+	// constant favourism for bestRoute Edges!
 	for i := 0; i < len(bestRoute)-1; i++ {
-		city1 := bestRoute[i]
-		city2 := bestRoute[i+1]
+		city1 := cityMap[bestRoute[i]]
+		city2 := cityMap[bestRoute[i+1]]
 		p.PheromoneMatrix[city1][city2] += params.Rho * (1 / lenBestRoute)
 	}
-	// updating edge from last city to source -- remove if already included in bestRoute
-	p.PheromoneMatrix[bestRoute[len(bestRoute)-1]][bestRoute[0]] += params.Rho * (1 / lenBestRoute)
+	// updating edge from last city to source
+	p.PheromoneMatrix[cityMap[bestRoute[len(bestRoute)-1]]][cityMap[bestRoute[0]]] += params.Rho * (1 / lenBestRoute)
 }

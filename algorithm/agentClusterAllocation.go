@@ -8,10 +8,10 @@ import (
 
 // AgentClusterAllocation creates new Agents for each cluster and returns the agents
 // along with a mapping of their 0-based local allocation to original 0-based city numbers.
-func AgentClusterAllocation(clusters [][]int, numCities int) ([]agent.Agent, []map[int]int, map[int]agent.Agent) {
-	agents := make([]agent.Agent, 0, len(clusters))
+func AgentClusterAllocation(clusters [][]int, numCities int, tau float64) ([]*agent.Agent, []map[int]int, map[int]*agent.Agent) {
+	agents := make([]*agent.Agent, 0, len(clusters))
 	cityMaps := make([]map[int]int, 0, len(clusters))
-	CityAgentMap := make(map[int]agent.Agent)
+	CityAgentMap := make(map[int]*agent.Agent)
 	agentID := 0
 
 	for _, cluster := range clusters {
@@ -20,13 +20,13 @@ func AgentClusterAllocation(clusters [][]int, numCities int) ([]agent.Agent, []m
 		copy(sortedCluster, cluster)
 		sort.Ints(sortedCluster)
 
-		newAgent := agent.Agent{
+		newAgent := &agent.Agent{
 			AgentID:                agentID,
 			NumCitiesAllocated:     len(sortedCluster),
 			AllocatedCities:        sortedCluster,
 			BestRoute:              make([]int, 0),
 			BestRouteLength:        0,
-			PheromoneMatrixPointer: nil, // Initialize as needed while solver is called
+			PheromoneMatrixPointer: agent.NewPheromone(numCities, tau), // Initialize as needed while solver is called
 		}
 		agentID++
 

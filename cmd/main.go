@@ -38,7 +38,7 @@ func main() {
 	matsp = problem.NewMATSP(dist, edgeWeightType, TSPName, numCities, numAgents)
 	sharedCities := algorithm.CalculateSharedCities(matsp, memValues)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
-	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities)
+	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0)
 	fmt.Printf(" The Actual Best Solution: %f \n", actualBestSolution)
 	fmt.Print("Please wait 	for the MATSP solver to solve the Problem! (This might take a while)")
 	bestRoutes, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap)

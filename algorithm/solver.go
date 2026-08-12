@@ -10,7 +10,7 @@ import (
 )
 
 // controller of the Single TSP algorithm - create ants, run iterations, track best solutions, apply global update
-func SolveTSP(tsp *problem.TSP, params *config.ACSParams, p *agent.Pheromone) (bestRoute []int, bestRouteLength float64) {
+func SolveTSP(tsp *problem.TSP, params *config.ACSParams, p *agent.Pheromone, cityMap map[int]int) (bestRoute []int, bestRouteLength float64) {
 	bestRoute = make([]int, 0)
 	bestRouteLength = math.MaxFloat64 // intially giving a large value to bestLength so that min operation can be successfully performed
 	numAnts := params.NumAnts
@@ -19,13 +19,13 @@ func SolveTSP(tsp *problem.TSP, params *config.ACSParams, p *agent.Pheromone) (b
 	for ant := 1; ant <= numAnts; ant++ {
 		a := NewAnt(numCities)
 		startCity := rand.Intn(numCities) // choose a random start city for every ant - 0 to numCities - 1
-		routeLength, route := a.MakeRoute(startCity, tsp, p, params)
+		routeLength, route := a.MakeRoute(startCity, tsp, p, params, cityMap)
 		if routeLength < bestRouteLength {
 			bestRouteLength = routeLength
 			bestRoute = route
 		}
 		// applying global update after every iteration of ant
-		p.GlobalUpdate(bestRoute, bestRouteLength, params)
+		p.GlobalUpdate(bestRoute, bestRouteLength, params, cityMap)
 	}
 	return bestRoute, bestRouteLength
 }
