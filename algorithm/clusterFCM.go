@@ -2,10 +2,7 @@ package algorithm
 
 import (
 	"fmt"
-	"io"
-	"log"
 	"math"
-	"os"
 
 	readDatset "github.com/believer-99/MTP/dataset/readDataset"
 	"github.com/lhhong/go-fcm/fcm"
@@ -63,9 +60,7 @@ func ClusterFCM(cityCoords []readDatset.CoordPair, numCentroids int) ([]Coord, [
 		points = append(points, FcmCoord{X: city.X, Y: city.Y})
 	}
 
-	log.SetOutput(io.Discard)
 	centroids, memValues := fcm.Cluster(points, 3.0, 1e-6, numCentroids)
-	log.SetOutput(os.Stderr)
 	result := make([]Coord, 0, len(centroids))
 	for _, centroid := range centroids {
 		coord, ok := centroid.(FcmCoord)
