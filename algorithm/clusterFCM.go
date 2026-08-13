@@ -64,7 +64,7 @@ func ClusterFCM(cityCoords []readDatset.CoordPair, numCentroids int) ([]Coord, [
 	}
 
 	log.SetOutput(io.Discard)
-	centroids, weights := fcm.Cluster(points, 2.0, 1e-6, numCentroids)
+	centroids, memValues := fcm.Cluster(points, 3.0, 1e-6, numCentroids)
 	log.SetOutput(os.Stderr)
 	result := make([]Coord, 0, len(centroids))
 	for _, centroid := range centroids {
@@ -75,5 +75,5 @@ func ClusterFCM(cityCoords []readDatset.CoordPair, numCentroids int) ([]Coord, [
 		result = append(result, Coord(coord))
 	}
 
-	return result, weights, nil
+	return result, memValues, nil
 }
