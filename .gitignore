@@ -1,3 +1,4 @@
 /dataset/TSPLIB
 /dataset/solutions/
 .vscode
+*.csv
