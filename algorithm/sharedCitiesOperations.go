@@ -35,16 +35,16 @@ func CalculateSharedCities(matsp *problem.MATSP, memValues [][]float64) map[int]
 		slices.SortFunc(clusterMemValues, func(a, b MemValueAgentPair) int {
 			return cmp.Compare(b.MemValue, a.MemValue) // Sort membership values in descending order
 		})
-		// Logic --> If the membership value of the next cluster is greater than or equal to 80% of the membership value of the current cluster,
-		// then the city is shared between these two clusters.
-		for clusterNum := 0; clusterNum < matsp.NumAgents-1; clusterNum++ {
-			if clusterMemValues[clusterNum+1].MemValue >= 0.8*clusterMemValues[clusterNum].MemValue {
+		// Logic --> If the membership value of the any cluster is greater than or equal to 80% of the membership value of the cluster with highest membership value,
+		// then the city is shared between all these clusters.
+		for clusterNum := 1; clusterNum < matsp.NumAgents; clusterNum++ {
+			if clusterMemValues[clusterNum].MemValue >= 0.8*clusterMemValues[0].MemValue {
 				if sharedCities[cityNum] == nil {
 					sharedCities[cityNum] = make([]int, 0)
-					// if condition is true, then the city is shared between the two clusters, so we add both cluster IDs (Agents) to the sharedCities map for this city.
-					sharedCities[cityNum] = append(sharedCities[cityNum], clusterMemValues[clusterNum].AgentID)
+					sharedCities[cityNum] = append(sharedCities[cityNum], clusterMemValues[0].AgentID)
 				}
-				sharedCities[cityNum] = append(sharedCities[cityNum], clusterMemValues[clusterNum+1].AgentID)
+				// if condition is true, then the city is shared between the two clusters, so we add this cluster ID (Agent) to the sharedCities map for this city.
+				sharedCities[cityNum] = append(sharedCities[cityNum], clusterMemValues[clusterNum].AgentID)
 			}
 		}
 	}
