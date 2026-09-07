@@ -74,7 +74,7 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			bestRouteLength += localBestRouteLength
 		}
 		// calculate possible transfer of cities for all shared cities and also Implicity transfer Pheromones!
-		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params)
+		//CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params)
 		if problemBestRouteLength == 0 || bestRouteLength < problemBestRouteLength {
 			problemBestRouteLength = bestRouteLength
 			problemBestRoutes = bestRoutes

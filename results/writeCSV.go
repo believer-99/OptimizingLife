@@ -23,19 +23,20 @@ func SetupRawResultsCSV(filePath string) (*os.File, *csv.Writer, error) {
 		return nil, nil, err
 	}
 	writer := csv.NewWriter(file)
-	writer.Write([]string{"InstanceName", "RunID", "NumCities", "NumAgents", "BestRouteLength", "Error"})
+	writer.Write([]string{"InstanceName", "RunID", "NumCities", "NumAgents", "BestRouteLength", "TimeTaken", "Error"})
 	writer.Flush()
 	return file, writer, nil
 }
 
 // WriteRawResult writes a single run's result to the CSV
-func WriteRawResult(writer *csv.Writer, instanceName string, runID, numCities, numAgents int, bestRouteLen float64, errStr string) {
+func WriteRawResult(writer *csv.Writer, instanceName string, runID, numCities, numAgents int, bestRouteLen float64, timeTaken string, errStr string) {
 	writer.Write([]string{
 		instanceName,
 		fmt.Sprintf("%d", runID),
 		fmt.Sprintf("%d", numCities),
 		fmt.Sprintf("%d", numAgents),
 		fmt.Sprintf("%f", bestRouteLen),
+		timeTaken,
 		errStr,
 	})
 	writer.Flush()

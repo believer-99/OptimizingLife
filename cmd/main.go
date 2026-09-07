@@ -31,6 +31,7 @@ type Result struct {
 	NumCities    int
 	NumAgents    int
 	BestRouteLen float64
+	TimeTaken    string
 	Error        error
 }
 
@@ -48,14 +49,15 @@ func solveMATSPInstance(job Job, params *config.ACSParams, tau0 float64) Result 
 	}
 	res.NumCities = numCities
 
-	centroids, memValues, err := algorithm.ClusterFCM(cityCoords, job.NumAgents)
+	centroids, _, err := algorithm.ClusterFCM(cityCoords, job.NumAgents)
 	if err != nil {
 		res.Error = fmt.Errorf("clustering error: %w", err)
 		return res
 	}
 
 	matsp := problem.NewMATSP(dist, edgeWeightType, TSPName, numCities, job.NumAgents)
-	sharedCities := algorithm.CalculateSharedCities(matsp, memValues)
+	//sharedCities := algorithm.CalculateSharedCities(matsp, memValues)
+	sharedCities := make(map[int][]int)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
 	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0)
 
@@ -75,7 +77,10 @@ func worker(id int, jobs <-chan Job, resultsChan chan<- Result, params *config.A
 
 		res := solveMATSPInstance(job, params, tau0)
 
-		appLog.Printf("Worker %d finished job: %s (Run %d/20) in %v\n", id, job.InstanceName, job.RunID, time.Since(startTime))
+		duration := time.Since(startTime)
+		res.TimeTaken = duration.String()
+
+		appLog.Printf("Worker %d finished job: %s (Run %d/20) in %v\n", id, job.InstanceName, job.RunID, duration)
 		resultsChan <- res
 	}
 }
@@ -85,10 +90,14 @@ func main() {
 	log.SetOutput(io.Discard)
 
 	// The 15 instances in the base paper
+	// instances := []string{
+	// 	"d657", "u724", "dsj1000", "pr1002", "u1060",
+	// 	"d1291", "rl1304", "rl1323", "nrw1379", "vm1748",
+	// 	"rl1889", "u1817", "u2152", "pr2392", "pcb3038",
+	// }
+
 	instances := []string{
-		"d657", "u724", "dsj1000", "pr1002", "u1060",
-		"d1291", "rl1304", "rl1323", "nrw1379", "vm1748",
-		"rl1889", "u1817", "u2152", "pr2392", "pcb3038",
+		"d657", "pr1002", "vm1748", "pcb3038",
 	}
 
 	runsPerInstance := 20
@@ -99,7 +108,7 @@ func main() {
 	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.95, 30, 100, 0.3)
 	tau0 := 0.1
 
-	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs.csv")
+	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_modifiedNoSharedCities_runs.csv")
 	if err != nil {
 		appLog.Fatalf("Failed to setup raw results CSV: %v", err)
 	}
@@ -155,7 +164,7 @@ func main() {
 		}
 
 		// Write to raw CSV immediately using the new package
-		results.WriteRawResult(allRunsWriter, res.InstanceName, res.RunID, res.NumCities, res.NumAgents, res.BestRouteLen, errStr)
+		results.WriteRawResult(allRunsWriter, res.InstanceName, res.RunID, res.NumCities, res.NumAgents, res.BestRouteLen, res.TimeTaken, errStr)
 
 		// Store data in memory for summary calculations, ignoring failed runs
 		if res.Error == nil {
@@ -170,10 +179,10 @@ func main() {
 	}
 
 	// 6. Write the summary CSV file using the new package
-	err = results.WriteSummaryCSV("results/results_summary.csv", numAgents, instances, summaryData)
+	err = results.WriteSummaryCSV("results/results_summary_NoSharedCities.csv", numAgents, instances, summaryData)
 	if err != nil {
 		appLog.Fatalf("Failed to write summary CSV: %v", err)
 	}
 
-	fmt.Println("\nAll runs completed successfully. Results written to 'results/results_all_runs.csv' and 'results/results_summary.csv'")
+	fmt.Println("\nAll runs completed successfully. Results written to 'results/results_modifiedNoSharedCities_runs.csv' and 'results/results_summary_NoSharedCities.csv'")
 }
