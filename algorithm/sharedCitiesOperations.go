@@ -120,7 +120,7 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 			if agentID == currentAgentAllocated.AgentID {
 				continue
 			}
-
+			// creating an Agent AgentID map to avoid nested loops and to reduce time complexity
 			ag, exists := agentMap[agentID]
 			if !exists {
 				continue
