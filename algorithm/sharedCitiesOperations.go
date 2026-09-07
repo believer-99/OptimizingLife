@@ -103,6 +103,11 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 }
 
 func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams) {
+	agentMap := make(map[int]*agent.Agent, len(agents))
+	for _, ag := range agents {
+		agentMap[ag.AgentID] = ag
+	}
+
 	for cityNum, agentIDs := range sharedCities {
 		// For each city that is shared between multiple agents, we need to decide which agent will be allocated this city.
 		currentAgentAllocated := CityAgentMap[cityNum]
@@ -116,24 +121,22 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 				continue
 			}
 
-			for _, ag := range agents { // loop to check for which agent we are calculating the new allocation --> need AgentID to identify
-				if ag.AgentID != agentID {
-					continue
-				}
+			ag, exists := agentMap[agentID]
+			if !exists {
+				continue
+			}
 
-				candidateRoute := append([]int(nil), ag.BestRoute...)
-				candidateRouteWithCity := insertCityIntoBestPosition(candidateRoute, cityNum, matsp)
-				candidateRouteLengthWithCity := routeLengthForRoute(candidateRouteWithCity, matsp)
+			candidateRoute := append([]int(nil), ag.BestRoute...)
+			candidateRouteWithCity := insertCityIntoBestPosition(candidateRoute, cityNum, matsp)
+			candidateRouteLengthWithCity := routeLengthForRoute(candidateRouteWithCity, matsp)
 
-				// Compare the total cost change and check if this is the best agent for this city
-				if currentRouteLengthWithoutCity+candidateRouteLengthWithCity <
-					currentAgentAllocated.BestRouteLength+ag.BestRouteLength {
-					if bestAgentLength > currentRouteLengthWithoutCity+candidateRouteLengthWithCity {
-						bestAgentLength = currentRouteLengthWithoutCity + candidateRouteLengthWithCity // just a parameter to compare and decide which agent would suit the best
-						bestAgentForCity = ag
-					}
+			// Compare the total cost change and check if this is the best agent for this city
+			if currentRouteLengthWithoutCity+candidateRouteLengthWithCity <
+				currentAgentAllocated.BestRouteLength+ag.BestRouteLength {
+				if bestAgentLength > currentRouteLengthWithoutCity+candidateRouteLengthWithCity {
+					bestAgentLength = currentRouteLengthWithoutCity + candidateRouteLengthWithCity // just a parameter to compare and decide which agent would suit the best
+					bestAgentForCity = ag
 				}
-				break
 			}
 		}
 		if bestAgentForCity.AgentID == currentAgentAllocated.AgentID {
