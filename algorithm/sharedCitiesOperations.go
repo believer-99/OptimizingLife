@@ -15,11 +15,20 @@ type MemValueAgentPair struct {
 	AgentID  int
 }
 
-func CalculateSharedCities(matsp *problem.MATSP, memValues [][]float64) map[int][]int {
+type AgentPair struct {
+	Agent1ID int
+	Agent2ID int
+}
+
+func CalculateSharedCities(matsp *problem.MATSP, memValues [][]float64) (map[int][]int, map[AgentPair][]int) {
 	sharedCities := make(map[int][]int)
 	if matsp == nil {
-		return sharedCities
+		return sharedCities, nil
 	}
+
+	// A map to store all the cities shared between 2 particular agents
+	sharedCitiesBetween2Agents := make(map[AgentPair][]int)
+
 	// Indicates which city is shared and to which agents is it shared between.
 	// The key is the city number, and the value is a slice of agent IDs that share this city.
 
@@ -45,10 +54,19 @@ func CalculateSharedCities(matsp *problem.MATSP, memValues [][]float64) map[int]
 				}
 				// if condition is true, then the city is shared between the two clusters, so we add this cluster ID (Agent) to the sharedCities map for this city.
 				sharedCities[cityNum] = append(sharedCities[cityNum], clusterMemValues[clusterNum].AgentID)
+				// Updating the map for shared cities between any 2 agents
+				for cl_num := clusterNum; cl_num >= 1; cl_num-- {
+					agenti := clusterMemValues[clusterNum].AgentID
+					agentj := clusterMemValues[cl_num-1].AgentID
+					sharedCitiesBetween2Agents[AgentPair{Agent1ID: agenti, Agent2ID: agentj}] = append(sharedCitiesBetween2Agents[AgentPair{Agent1ID: agenti, Agent2ID: agentj}], cityNum)
+					sharedCitiesBetween2Agents[AgentPair{Agent1ID: agentj, Agent2ID: agenti}] = append(sharedCitiesBetween2Agents[AgentPair{Agent1ID: agentj, Agent2ID: agenti}], cityNum)
+				}
+			} else {
+				break
 			}
 		}
 	}
-	return sharedCities
+	return sharedCities, sharedCitiesBetween2Agents
 }
 
 func routeLengthForRoute(route []int, matsp *problem.MATSP) float64 {
@@ -102,7 +120,7 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 	return bestRoute
 }
 
-func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams) {
+func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, sharedCitiesBetween2Agents map[AgentPair][]int) {
 	agentMap := make(map[int]*agent.Agent, len(agents))
 	for _, ag := range agents {
 		agentMap[ag.AgentID] = ag
@@ -153,12 +171,15 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 		// Implicit Transfer of Pheromones (Bidirectional atm)
 		currentAgentPheromoneMatrix := currentAgentAllocated.PheromoneMatrixPointer.PheromoneMatrix
 		newAllocatedAgentPheromoneMatrix := bestAgentForCity.PheromoneMatrixPointer.PheromoneMatrix
-		for AdjCity := 0; AdjCity < matsp.NumCities; AdjCity++ {
-			if AdjCity == cityNum {
-				continue
+
+		// Explicit Transfer of pheromones of all the shared cities existing between Current Allocated Agent and the New Allocated Agent
+		sharedCitiesForAgents := sharedCitiesBetween2Agents[AgentPair{Agent1ID: currentAgentAllocated.AgentID, Agent2ID: bestAgentForCity.AgentID}]
+		for _, sharedCity1 := range sharedCitiesForAgents {
+			for _, sharedCity2 := range sharedCitiesForAgents {
+				if sharedCity1 != sharedCity2 {
+					newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] = kappa*newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] + (1-kappa)*currentAgentPheromoneMatrix[sharedCity1][sharedCity2]
+				}
 			}
-			newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] = kappa*newAllocatedAgentPheromoneMatrix[cityNum][AdjCity] + (1-kappa)*currentAgentPheromoneMatrix[cityNum][AdjCity]
-			newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] = kappa*newAllocatedAgentPheromoneMatrix[AdjCity][cityNum] + (1-kappa)*currentAgentPheromoneMatrix[AdjCity][cityNum]
 		}
 	}
 }
