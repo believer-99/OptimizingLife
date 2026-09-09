@@ -23,7 +23,7 @@ func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *
 
 // SolveMATSP takes the original TSP problem, the agents, and their city maps.
 // It solves the TSP for each agent individually based on their allocated cities.
-func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent) (bestRoutes [][]int, bestRouteLength float64) {
+func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, sharedCitiesBetween2Agents map[AgentPair][]int) (bestRoutes [][]int, bestRouteLength float64) {
 	problemBestRoutes := make([][]int, len(agents))
 	problemBestRouteLength := 0.0
 	for numIteration := 0; numIteration < params.NumIterations; numIteration++ {
@@ -74,7 +74,7 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			bestRouteLength += localBestRouteLength
 		}
 		// calculate possible transfer of cities for all shared cities and also Implicity transfer Pheromones!
-		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params)
+		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
 		if problemBestRouteLength == 0 || bestRouteLength < problemBestRouteLength {
 			problemBestRouteLength = bestRouteLength
 			problemBestRoutes = bestRoutes
