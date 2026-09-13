@@ -134,6 +134,10 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 		currentRouteLengthWithoutCity := routeLengthForRoute(currentRouteWithoutCity, matsp)
 		bestAgentForCity := currentAgentAllocated
 		bestAgentLength := math.MaxFloat64 // to compare which agent gives least cost after adding the shared city to its route
+
+		var bestNewRoute []int
+		var bestNewRouteLength float64
+
 		for _, agentID := range agentIDs {
 			if agentID == currentAgentAllocated.AgentID {
 				continue
@@ -154,6 +158,9 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 				if bestAgentLength > currentRouteLengthWithoutCity+candidateRouteLengthWithCity {
 					bestAgentLength = currentRouteLengthWithoutCity + candidateRouteLengthWithCity // just a parameter to compare and decide which agent would suit the best
 					bestAgentForCity = ag
+					// Updating bestRoute for the best Agent since this will affect the further iterations
+					bestNewRoute = candidateRouteWithCity
+					bestNewRouteLength = candidateRouteLengthWithCity
 				}
 			}
 		}
@@ -163,9 +170,15 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 		// After Finding the Best Agent for the shared city --> we update the allocations
 		bestAgentForCity.AllocatedCities = append(bestAgentForCity.AllocatedCities, cityNum)
 		bestAgentForCity.NumCitiesAllocated = len(bestAgentForCity.AllocatedCities)
+		bestAgentForCity.BestRoute = bestNewRoute
+		bestAgentForCity.BestRouteLength = bestNewRouteLength
 		CityAgentMap[cityNum] = bestAgentForCity
+
 		currentAgentAllocated.AllocatedCities = removeCityFromRoute(currentAgentAllocated.AllocatedCities, cityNum)
 		currentAgentAllocated.NumCitiesAllocated = len(currentAgentAllocated.AllocatedCities)
+		// Updating the bestRoute for the Current Allocated Agent since this will affect the further iterations
+		currentAgentAllocated.BestRoute = currentRouteWithoutCity
+		currentAgentAllocated.BestRouteLength = currentRouteLengthWithoutCity
 
 		kappa := params.Kappa
 		// Implicit Transfer of Pheromones (Bidirectional atm)
