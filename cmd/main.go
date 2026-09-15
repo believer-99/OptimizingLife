@@ -56,12 +56,13 @@ func solveMATSPInstance(job Job, params *config.ACSParams, tau0 float64) Result 
 	}
 
 	matsp := problem.NewMATSP(dist, edgeWeightType, TSPName, numCities, job.NumAgents)
-	sharedCities, sharedCitiesBetween2Agents := algorithm.CalculateSharedCities(matsp, memValues)
+	sharedCities, _ := algorithm.CalculateSharedCities(matsp, memValues)
 	res.NumSharedCities = len(sharedCities)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
 	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0)
+	distIndex := algorithm.CreateDistanceIndex(job.NumAgents, numCities, dist, agents)
 
-	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap, sharedCitiesBetween2Agents, job.RunID)
+	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap, distIndex, job.RunID)
 	res.BestRouteLen = bestRouteLength
 
 	return res
@@ -105,7 +106,7 @@ func main() {
 	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.95, 30, 100, 0.3)
 	tau0 := 0.1
 
-	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs.csv")
+	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs_ProposedPheromoneTransfer.csv")
 	if err != nil {
 		appLog.Fatalf("Failed to setup raw results CSV: %v", err)
 	}
@@ -177,7 +178,7 @@ func main() {
 	}
 
 	// 6. Write the summary CSV file using the new package
-	err = results.WriteSummaryCSV("results/results_summary.csv", numAgents, instances, summaryData)
+	err = results.WriteSummaryCSV("results/results_summary_ProposedPheromoneTransfer.csv", numAgents, instances, summaryData)
 	if err != nil {
 		appLog.Fatalf("Failed to write summary CSV: %v", err)
 	}

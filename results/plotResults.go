@@ -37,7 +37,7 @@ func PlotIterationResults(instanceName string, runID int, bestRouteLengths []flo
 		return err
 	}
 
-	outPath := filepath.Join(outDir, fmt.Sprintf("%s_run_%d_iteration_plot.png", instanceName, runID))
+	outPath := filepath.Join(outDir, fmt.Sprintf("%s_run_%d_iteration_plot_ProposedPheromoneTransfer.png", instanceName, runID))
 	if err := p.Save(6*vg.Inch, 4*vg.Inch, outPath); err != nil {
 		return err
 	}

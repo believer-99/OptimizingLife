@@ -2,8 +2,10 @@ package algorithm
 
 import (
 	"cmp"
+	"container/heap"
 	"math"
 	"slices"
+	"sort"
 
 	"github.com/believer-99/MTP/agent"
 	"github.com/believer-99/MTP/config"
@@ -78,6 +80,8 @@ func routeLengthForRoute(route []int, matsp *problem.MATSP) float64 {
 	for i := 0; i < len(route)-1; i++ {
 		length += matsp.Distance[route[i]][route[i+1]]
 	}
+	// Add distance from last city back to the first city to complete the tour
+	length += matsp.Distance[route[len(route)-1]][route[0]]
 	return length
 }
 
@@ -120,7 +124,7 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 	return bestRoute
 }
 
-func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, sharedCitiesBetween2Agents map[AgentPair][]int) {
+func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, distIndex *DistanceIndex) {
 	agentMap := make(map[int]*agent.Agent, len(agents))
 	for _, ag := range agents {
 		agentMap[ag.AgentID] = ag
@@ -134,6 +138,13 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 		currentRouteLengthWithoutCity := routeLengthForRoute(currentRouteWithoutCity, matsp)
 		bestAgentForCity := currentAgentAllocated
 		bestAgentLength := math.MaxFloat64 // to compare which agent gives least cost after adding the shared city to its route
+
+		// calculate x - xprime
+		currentAgentRouteLengthDifference := currentAgentAllocated.BestRouteLength - currentRouteLengthWithoutCity
+
+		bestAgentRouteLengthDifference := currentAgentRouteLengthDifference
+		bestAgentRouteLengthWithCity := currentAgentAllocated.BestRouteLength
+
 		for _, agentID := range agentIDs {
 			if agentID == currentAgentAllocated.AgentID {
 				continue
@@ -154,12 +165,29 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 				if bestAgentLength > currentRouteLengthWithoutCity+candidateRouteLengthWithCity {
 					bestAgentLength = currentRouteLengthWithoutCity + candidateRouteLengthWithCity // just a parameter to compare and decide which agent would suit the best
 					bestAgentForCity = ag
+					bestAgentRouteLengthWithCity = candidateRouteLengthWithCity
 				}
 			}
 		}
 		if bestAgentForCity.AgentID == currentAgentAllocated.AgentID {
 			continue
 		}
+
+		//calculate yprime - y
+		bestAgentRouteLengthDifference = bestAgentRouteLengthWithCity - bestAgentForCity.BestRouteLength
+
+		totalDifference := currentAgentRouteLengthDifference + bestAgentRouteLengthDifference
+		var currentAgentRouteLengthDifferenceNorm, bestAgentRouteLengthDifferenceNorm float64
+		if totalDifference == 0 {
+			currentAgentRouteLengthDifferenceNorm = 0.5
+			bestAgentRouteLengthDifferenceNorm = 0.5
+		} else {
+			// calculating (x-xprime)norm
+			currentAgentRouteLengthDifferenceNorm = currentAgentRouteLengthDifference / totalDifference
+			// calculating (yprime-y)norm
+			bestAgentRouteLengthDifferenceNorm = bestAgentRouteLengthDifference / totalDifference
+		}
+
 		// After Finding the Best Agent for the shared city --> we update the allocations
 		bestAgentForCity.AllocatedCities = append(bestAgentForCity.AllocatedCities, cityNum)
 		bestAgentForCity.NumCitiesAllocated = len(bestAgentForCity.AllocatedCities)
@@ -167,19 +195,209 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 		currentAgentAllocated.AllocatedCities = removeCityFromRoute(currentAgentAllocated.AllocatedCities, cityNum)
 		currentAgentAllocated.NumCitiesAllocated = len(currentAgentAllocated.AllocatedCities)
 
-		kappa := params.Kappa
-		// Implicit Transfer of Pheromones (Bidirectional atm)
-		currentAgentPheromoneMatrix := currentAgentAllocated.PheromoneMatrixPointer.PheromoneMatrix
-		newAllocatedAgentPheromoneMatrix := bestAgentForCity.PheromoneMatrixPointer.PheromoneMatrix
+		// Remove the new City from the DistanceIndex for the current Allocated Agent
+		// This must happen BEFORE explicitPheromoneTransfer so cloneHeap correctly ignores it.
+		distIndex.Allocated[currentAgentAllocated.AgentID][cityNum] = false
 
-		// Explicit Transfer of pheromones of all the shared cities existing between Current Allocated Agent and the New Allocated Agent
-		sharedCitiesForAgents := sharedCitiesBetween2Agents[AgentPair{Agent1ID: currentAgentAllocated.AgentID, Agent2ID: bestAgentForCity.AgentID}]
-		for _, sharedCity1 := range sharedCitiesForAgents {
-			for _, sharedCity2 := range sharedCitiesForAgents {
-				if sharedCity1 != sharedCity2 {
-					newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] = kappa*newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] + (1-kappa)*currentAgentPheromoneMatrix[sharedCity1][sharedCity2]
-				}
-			}
+		explicitPheromoneTransfer(distIndex, currentAgentAllocated, bestAgentForCity, cityNum, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm)
+
+		// Now We need to Update the DistanceIndex after the Pheromone Transfer is completed
+		// Add the new City to the DistanceIndex for the new Allocated Agent
+		distIndex.Allocated[bestAgentForCity.AgentID][cityNum] = true
+		// push the new incoming city into the heaps of the new Agent since its now a part of its allocated cities
+		for city := 0; city < matsp.NumCities; city++ {
+			heap.Push(distIndex.Heaps[bestAgentForCity.AgentID][city], DistanceEntry{
+				CityID:   cityNum, // sharedCity
+				Distance: matsp.Distance[city][cityNum],
+			})
+		}
+
+	}
+}
+
+func explicitPheromoneTransfer(distIndex *DistanceIndex, currentAgent, newAgent *agent.Agent, sharedCity int, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64) {
+	currentAgentHeap := distIndex.Heaps[currentAgent.AgentID][sharedCity]
+	newAgentHeap := distIndex.Heaps[newAgent.AgentID][sharedCity]
+
+	tempCurrentAgentHeap := cloneHeap(currentAgentHeap, distIndex, currentAgent)
+	tempNewAgentHeap := cloneHeap(newAgentHeap, distIndex, newAgent)
+
+	// Get sorted lists of cities for both agents based on distance
+	currentAgentSortedCities := getSortedCityDistFromHeap(tempCurrentAgentHeap, currentAgent.AgentID, distIndex)
+	newAgentSortedCities := getSortedCityDistFromHeap(tempNewAgentHeap, newAgent.AgentID, distIndex)
+
+	if len(currentAgentSortedCities) != len(newAgentSortedCities) {
+		var agentVirtualClusters []VirtualCluster
+		//Perform clustering based on distance and create virtual clusters to enable same length of clusters for both agents
+		// cluster the longer one into (the length of the smaller one) clusters
+		if len(currentAgentSortedCities) > len(newAgentSortedCities) {
+			agentVirtualClusters = clusterByDistance(currentAgentSortedCities, len(newAgentSortedCities))
+			performPheromoneTransfer(newAgent, currentAgent, sharedCity, agentVirtualClusters, newAgentSortedCities, true, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm)
+		} else {
+			agentVirtualClusters = clusterByDistance(newAgentSortedCities, len(currentAgentSortedCities))
+			performPheromoneTransfer(currentAgent, newAgent, sharedCity, agentVirtualClusters, currentAgentSortedCities, false, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm)
+		}
+	} else {
+		for i := 0; i < len(currentAgentSortedCities); i++ {
+			currentAgentCity := currentAgentSortedCities[i].CityID
+			newAgentCity := newAgentSortedCities[i].CityID
+
+			newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*currentAgentRouteLengthDifferenceNorm
+			newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+			currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+			currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*currentAgentRouteLengthDifferenceNorm
 		}
 	}
+}
+
+// helper function to clone the heap and lazy delete unallocated entries
+func cloneHeap(original *MinHeap, distIndex *DistanceIndex, agent *agent.Agent) *MinHeap {
+	cloned := make(MinHeap, 0, len(*original))
+	cleaned := make(MinHeap, 0, len(*original))
+
+	for i := 0; i < len(*original); i++ {
+		if distIndex.Allocated[agent.AgentID][(*original)[i].CityID] {
+			cloned = append(cloned, (*original)[i])
+			cleaned = append(cleaned, (*original)[i])
+		}
+	}
+
+	// update original to remove unallocated entries and re-establish heap invariants
+	*original = cleaned
+	heap.Init(original)
+
+	heap.Init(&cloned)
+	return &cloned
+}
+
+func getSortedCityDistFromHeap(temp *MinHeap, agentID int, idx *DistanceIndex) []DistanceEntry {
+	result := make([]DistanceEntry, 0)
+	for temp.Len() > 0 {
+		entry := heap.Pop(temp).(DistanceEntry)
+		if idx.Allocated[agentID][entry.CityID] {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
+// Virtual Cluster for handling the pheromone Transfer between clusters of uneven size
+type VirtualCluster struct {
+	Entries []DistanceEntry
+}
+
+// Distance based clustering to make virtual clusters and do the pheromone transfer
+func clusterByDistance(
+	entries []DistanceEntry,
+	numClusters int,
+) []VirtualCluster {
+
+	n := len(entries)
+
+	if n == 0 || numClusters <= 0 {
+		return nil
+	}
+
+	if numClusters >= n {
+		clusters := make([]VirtualCluster, n)
+
+		for i, entry := range entries {
+			clusters[i] = VirtualCluster{
+				Entries: []DistanceEntry{entry},
+			}
+		}
+
+		return clusters
+	}
+
+	// Store (gap, index) --> gap is the difference between distance of consecutive cities in sorted order
+	type Gap struct {
+		Value float64
+		Index int
+	}
+
+	gaps := make([]Gap, 0, n-1)
+
+	for i := 0; i < n-1; i++ {
+		gaps = append(gaps, Gap{
+			Value: entries[i+1].Distance - entries[i].Distance,
+			Index: i,
+		})
+	}
+
+	// Sort gaps in descending order.
+	sort.Slice(gaps, func(i, j int) bool {
+		return gaps[i].Value > gaps[j].Value
+	})
+
+	// Select M-1 largest gaps.
+	boundaries := make([]int, numClusters-1)
+
+	for i := 0; i < numClusters-1; i++ {
+		boundaries[i] = gaps[i].Index
+	}
+
+	// Boundaries need to be in increasing order.
+	sort.Ints(boundaries)
+
+	clusters := make([]VirtualCluster, 0, numClusters)
+
+	start := 0
+
+	for _, boundary := range boundaries {
+
+		end := boundary + 1
+
+		clusters = append(clusters, VirtualCluster{
+			Entries: entries[start:end],
+		})
+
+		start = end
+	}
+
+	// Last cluster.
+	clusters = append(clusters, VirtualCluster{
+		Entries: entries[start:],
+	})
+
+	return clusters
+}
+
+func performPheromoneTransfer(smallerAgent, biggerAgent *agent.Agent, sharedCity int, biggerAgentVirtualClusters []VirtualCluster, smallerAgentSortedCities []DistanceEntry, isSmallerAgentNewAgent bool, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64) {
+
+	for smallerAgentCityNum := 0; smallerAgentCityNum < len(smallerAgentSortedCities); smallerAgentCityNum++ {
+		smallerAgentCity := smallerAgentSortedCities[smallerAgentCityNum].CityID
+		biggerAgentVirtualCluster := biggerAgentVirtualClusters[smallerAgentCityNum]
+		for _, biggerAgentCityEntry := range biggerAgentVirtualCluster.Entries {
+			biggerAgentCity := biggerAgentCityEntry.CityID
+
+			// Actual Explicit Pheromone Transfer happens here
+			if isSmallerAgentNewAgent {
+				newClusterCity := smallerAgentCity
+				correspondingClusterCity := biggerAgentCity
+				// update the pheromones for the edge (sharedCity, newClusterCity) for the new Allocated Agent
+				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
+				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+				// update the pheromones for the edge (sharedCity, correspondingClusterCity) for the Current Allocated Agent
+				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
+				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+			} else {
+				newClusterCity := biggerAgentCity
+				correspondingClusterCity := smallerAgentCity
+
+				// update the pheromones for the edge (sharedCity, newClusterCity) for the new Allocated Agent
+				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
+				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+				// update the pheromones for the edge (sharedCity, correspondingClusterCity) for the Current Allocated Agent
+				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
+				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+			}
+		}
+
+	}
+
 }
