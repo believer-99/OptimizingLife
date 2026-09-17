@@ -28,6 +28,7 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 	problemBestRoutes := make([][]int, len(agents))
 	problemBestRouteLength := 0.0
 	iterationLengths := make([]float64, params.NumIterations)
+	var areSharedCitiesTransferred = false
 
 	for numIteration := 0; numIteration < params.NumIterations; numIteration++ {
 		bestRoutes = make([][]int, len(agents))
@@ -78,7 +79,13 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 		}
 		iterationLengths[numIteration] = bestRouteLength
 		// calculate possible transfer of cities for all shared cities and also Implicity transfer Pheromones!
-		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
+		// The Master wants the sharedCities to be transferred only if numIterations>20 then alternatingly for 20 iterations on and off it goes
+		if numIteration > 0 && numIteration%20 == 0 {
+			areSharedCitiesTransferred = !areSharedCitiesTransferred
+		}
+		if areSharedCitiesTransferred {
+			CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
+		}
 
 		if problemBestRouteLength == 0 || bestRouteLength < problemBestRouteLength {
 			problemBestRouteLength = bestRouteLength

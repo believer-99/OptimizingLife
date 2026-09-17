@@ -105,7 +105,7 @@ func main() {
 	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.95, 30, 100, 0.3)
 	tau0 := 0.1
 
-	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs.csv")
+	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs_MasterSlave.csv")
 	if err != nil {
 		appLog.Fatalf("Failed to setup raw results CSV: %v", err)
 	}
@@ -177,7 +177,7 @@ func main() {
 	}
 
 	// 6. Write the summary CSV file using the new package
-	err = results.WriteSummaryCSV("results/results_summary.csv", numAgents, instances, summaryData)
+	err = results.WriteSummaryCSV("results/results_summary_MasterSlave.csv", numAgents, instances, summaryData)
 	if err != nil {
 		appLog.Fatalf("Failed to write summary CSV: %v", err)
 	}
