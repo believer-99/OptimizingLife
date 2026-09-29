@@ -1,6 +1,8 @@
 package algorithm
 
 import (
+	"math"
+
 	"github.com/believer-99/MTP/agent"
 	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/problem"
@@ -29,6 +31,8 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 	problemBestRouteLength := 0.0
 	iterationLengths := make([]float64, params.NumIterations)
 	var areSharedCitiesTransferred = false
+
+	var activeTransfers []*results.TransferTracking
 
 	for numIteration := 0; numIteration < params.NumIterations; numIteration++ {
 		bestRoutes = make([][]int, len(agents))
@@ -77,14 +81,60 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			bestRoutes[k] = globalBestRoute
 			bestRouteLength += localBestRouteLength
 		}
+		
+		// Check active transfers for convergence
+		isBeforeNextTransferWindow := (numIteration%20 == 19)
+		for _, t := range activeTransfers {
+			if t.Converged {
+				continue
+			}
+			
+			currentActualLength := agents[t.AgentID].BestRouteLength
+			currentActualRoute := agents[t.AgentID].BestRoute
+			
+			t.ActualRouteLengths = append(t.ActualRouteLengths, currentActualLength)
+			
+			// Check if it's stable for 10 iterations straight
+			stableCount := 1
+			for i := len(t.ActualRouteLengths) - 1; i > 0; i-- {
+				if math.Abs(t.ActualRouteLengths[i]-t.ActualRouteLengths[i-1]) < 1e-6 {
+					stableCount++
+				} else {
+					break
+				}
+			}
+			
+			if stableCount >= 10 || isBeforeNextTransferWindow || numIteration == params.NumIterations-1 {
+				t.Converged = true
+				t.ConvergenceIteration = numIteration
+				t.ActualConvergedRoute = append([]int(nil), currentActualRoute...)
+				t.ActualConvergedRouteLength = currentActualLength
+				
+				// Plot results
+				results.PlotConvergence(originalTSP.Name, runID, t)
+			}
+		}
+		
 		iterationLengths[numIteration] = bestRouteLength
-		// calculate possible transfer of cities for all shared cities and also Implicity transfer Pheromones!
-		// The Master wants the sharedCities to be transferred only if numIterations>20 then alternatingly for 20 iterations on and off it goes
-		if numIteration > 0 && numIteration%20 == 0 {
-			areSharedCitiesTransferred = !areSharedCitiesTransferred
+		// calculate possible transfer of cities for all shared cities and also explicity transfer Pheromones!
+		// The Master wants the sharedCities to be transferred only after each 20 iterations
+		if numIteration >= 20 && numIteration%20 == 0 {
+			areSharedCitiesTransferred = true
+		} else {
+			areSharedCitiesTransferred = false
 		}
 		if areSharedCitiesTransferred {
-			CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
+			happened, city, agentID, predRoute, predLen := CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
+			if happened {
+				t := &results.TransferTracking{
+					AgentID:              agentID,
+					PredictedRoute:       append([]int(nil), predRoute...),
+					PredictedRouteLength: predLen,
+					TransferredCity:      city,
+					StartIteration:       numIteration + 1,
+				}
+				activeTransfers = append(activeTransfers, t)
+			}
 		}
 
 		if problemBestRouteLength == 0 || bestRouteLength < problemBestRouteLength {

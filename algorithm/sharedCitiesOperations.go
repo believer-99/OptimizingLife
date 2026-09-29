@@ -122,12 +122,18 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 	return bestRoute
 }
 
-func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, sharedCitiesBetween2Agents map[AgentPair][]int) {
+func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, sharedCitiesBetween2Agents map[AgentPair][]int) (bool, int, int, []int, float64) {
 	agentMap := make(map[int]*agent.Agent, len(agents))
 	for _, ag := range agents {
 		agentMap[ag.AgentID] = ag
 	}
-
+	var bestCityTransferrable int = -1
+	bestCityTransferMetric := math.MaxFloat64
+	var bestCurrentAgent, bestNewAgent *agent.Agent
+	var bestNewAgentUpdatedRoute []int
+	bestNewAgentUpdatedRouteLength := math.MaxFloat64
+	var bestCurrentAgentUpdatedRoute []int
+	bestCurrentAgentUpdatedRouteLength := math.MaxFloat64
 	for cityNum, agentIDs := range sharedCities {
 		// For each city that is shared between multiple agents, we need to decide which agent will be allocated this city.
 		currentAgentAllocated := CityAgentMap[cityNum]
@@ -169,32 +175,49 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 		if bestAgentForCity.AgentID == currentAgentAllocated.AgentID {
 			continue
 		}
-		// After Finding the Best Agent for the shared city --> we update the allocations
-		bestAgentForCity.AllocatedCities = append(bestAgentForCity.AllocatedCities, cityNum)
-		bestAgentForCity.NumCitiesAllocated = len(bestAgentForCity.AllocatedCities)
-		bestAgentForCity.BestRoute = bestNewRoute
-		bestAgentForCity.BestRouteLength = bestNewRouteLength
-		CityAgentMap[cityNum] = bestAgentForCity
+		if bestAgentLength < bestCityTransferMetric {
+			bestCityTransferMetric = bestAgentLength
+			bestCityTransferrable = cityNum
+			bestCurrentAgent = currentAgentAllocated
+			bestNewAgent = bestAgentForCity
+			bestCurrentAgentUpdatedRoute = currentRouteWithoutCity
+			bestCurrentAgentUpdatedRouteLength = currentRouteLengthWithoutCity
+			bestNewAgentUpdatedRoute = bestNewRoute
+			bestNewAgentUpdatedRouteLength = bestNewRouteLength
+		}
+	}
+	
+	if bestCityTransferrable == -1 {
+		return false, -1, -1, nil, -1 // No transfer happened
+	}
 
-		currentAgentAllocated.AllocatedCities = removeCityFromRoute(currentAgentAllocated.AllocatedCities, cityNum)
-		currentAgentAllocated.NumCitiesAllocated = len(currentAgentAllocated.AllocatedCities)
-		// Updating the bestRoute for the Current Allocated Agent since this will affect the further iterations
-		currentAgentAllocated.BestRoute = currentRouteWithoutCity
-		currentAgentAllocated.BestRouteLength = currentRouteLengthWithoutCity
+	// After Finding the Best Agent for the best shared city --> we update the allocations
+	bestNewAgent.AllocatedCities = append(bestNewAgent.AllocatedCities, bestCityTransferrable)
+	bestNewAgent.NumCitiesAllocated = len(bestNewAgent.AllocatedCities)
+	bestNewAgent.BestRoute = bestNewAgentUpdatedRoute
+	bestNewAgent.BestRouteLength = bestNewAgentUpdatedRouteLength
+	CityAgentMap[bestCityTransferrable] = bestNewAgent
 
-		kappa := params.Kappa
-		// Implicit Transfer of Pheromones (Bidirectional atm)
-		currentAgentPheromoneMatrix := currentAgentAllocated.PheromoneMatrixPointer.PheromoneMatrix
-		newAllocatedAgentPheromoneMatrix := bestAgentForCity.PheromoneMatrixPointer.PheromoneMatrix
+	bestCurrentAgent.AllocatedCities = removeCityFromRoute(bestCurrentAgent.AllocatedCities, bestCityTransferrable)
+	bestCurrentAgent.NumCitiesAllocated = len(bestCurrentAgent.AllocatedCities)
+	// Updating the bestRoute for the Current Allocated Agent since this will affect the further iterations
+	bestCurrentAgent.BestRoute = bestCurrentAgentUpdatedRoute
+	bestCurrentAgent.BestRouteLength = bestCurrentAgentUpdatedRouteLength
 
-		// Explicit Transfer of pheromones of all the shared cities existing between Current Allocated Agent and the New Allocated Agent
-		sharedCitiesForAgents := sharedCitiesBetween2Agents[AgentPair{Agent1ID: currentAgentAllocated.AgentID, Agent2ID: bestAgentForCity.AgentID}]
-		for _, sharedCity1 := range sharedCitiesForAgents {
-			for _, sharedCity2 := range sharedCitiesForAgents {
-				if sharedCity1 != sharedCity2 {
-					newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] = kappa*newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] + (1-kappa)*currentAgentPheromoneMatrix[sharedCity1][sharedCity2]
-				}
+	kappa := params.Kappa
+	// Implicit Transfer of Pheromones (Bidirectional atm)
+	currentAgentPheromoneMatrix := bestCurrentAgent.PheromoneMatrixPointer.PheromoneMatrix
+	newAllocatedAgentPheromoneMatrix := bestNewAgent.PheromoneMatrixPointer.PheromoneMatrix
+
+	// Explicit Transfer of pheromones of all the shared cities existing between Current Allocated Agent and the New Allocated Agent
+	sharedCitiesForAgents := sharedCitiesBetween2Agents[AgentPair{Agent1ID: bestCurrentAgent.AgentID, Agent2ID: bestNewAgent.AgentID}]
+	for _, sharedCity1 := range sharedCitiesForAgents {
+		for _, sharedCity2 := range sharedCitiesForAgents {
+			if sharedCity1 != sharedCity2 {
+				newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] = kappa*newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] + (1-kappa)*currentAgentPheromoneMatrix[sharedCity1][sharedCity2]
 			}
 		}
 	}
+
+	return true, bestCityTransferrable, bestNewAgent.AgentID, bestNewAgentUpdatedRoute, bestNewAgentUpdatedRouteLength
 }
