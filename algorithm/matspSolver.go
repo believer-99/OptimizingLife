@@ -81,19 +81,19 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			bestRoutes[k] = globalBestRoute
 			bestRouteLength += localBestRouteLength
 		}
-		
+
 		// Check active transfers for convergence
 		isBeforeNextTransferWindow := (numIteration%20 == 19)
 		for _, t := range activeTransfers {
 			if t.Converged {
 				continue
 			}
-			
+
 			currentActualLength := agents[t.AgentID].BestRouteLength
 			currentActualRoute := agents[t.AgentID].BestRoute
-			
+
 			t.ActualRouteLengths = append(t.ActualRouteLengths, currentActualLength)
-			
+
 			// Check if it's stable for 10 iterations straight
 			stableCount := 1
 			for i := len(t.ActualRouteLengths) - 1; i > 0; i-- {
@@ -103,18 +103,18 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 					break
 				}
 			}
-			
+
 			if stableCount >= 10 || isBeforeNextTransferWindow || numIteration == params.NumIterations-1 {
 				t.Converged = true
 				t.ConvergenceIteration = numIteration
 				t.ActualConvergedRoute = append([]int(nil), currentActualRoute...)
 				t.ActualConvergedRouteLength = currentActualLength
-				
+
 				// Plot results
 				results.PlotConvergence(originalTSP.Name, runID, t)
 			}
 		}
-		
+
 		iterationLengths[numIteration] = bestRouteLength
 		// calculate possible transfer of cities for all shared cities and also explicity transfer Pheromones!
 		// The Master wants the sharedCities to be transferred only after each 20 iterations

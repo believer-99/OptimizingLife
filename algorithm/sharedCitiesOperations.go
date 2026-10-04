@@ -186,7 +186,7 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 			bestNewAgentUpdatedRouteLength = bestNewRouteLength
 		}
 	}
-	
+
 	if bestCityTransferrable == -1 {
 		return false, -1, -1, nil, -1 // No transfer happened
 	}
@@ -217,6 +217,21 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 				newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] = kappa*newAllocatedAgentPheromoneMatrix[sharedCity1][sharedCity2] + (1-kappa)*currentAgentPheromoneMatrix[sharedCity1][sharedCity2]
 			}
 		}
+	}
+
+	// Increase the pheromone values of all edges in the best new agent's route
+	rho := params.Rho
+	deltaPheromone := rho * (1.0 / bestNewAgentUpdatedRouteLength)
+	route := bestNewAgentUpdatedRoute
+	if len(route) > 1 {
+		for i := 0; i < len(route)-1; i++ {
+			city1, city2 := route[i], route[i+1]
+			newAllocatedAgentPheromoneMatrix[city1][city2] += deltaPheromone
+			newAllocatedAgentPheromoneMatrix[city2][city1] += deltaPheromone
+		}
+		city1, city2 := route[len(route)-1], route[0]
+		newAllocatedAgentPheromoneMatrix[city1][city2] += deltaPheromone
+		newAllocatedAgentPheromoneMatrix[city2][city1] += deltaPheromone
 	}
 
 	return true, bestCityTransferrable, bestNewAgent.AgentID, bestNewAgentUpdatedRoute, bestNewAgentUpdatedRouteLength
