@@ -82,6 +82,8 @@ func routeLengthForRoute(route []int, matsp *problem.MATSP) float64 {
 	}
 	// Add distance from last city back to the first city to complete the tour
 	length += matsp.Distance[route[len(route)-1]][route[0]]
+	// Add distance from last city back to the first city to complete the tour
+	length += matsp.Distance[route[len(route)-1]][route[0]]
 	return length
 }
 
@@ -124,12 +126,18 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 	return bestRoute
 }
 
-func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, distIndex *DistanceIndex) {
+func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, distIndex *DistanceIndex) (bool, int, int, []int, float64) {
 	agentMap := make(map[int]*agent.Agent, len(agents))
 	for _, ag := range agents {
 		agentMap[ag.AgentID] = ag
 	}
-
+	var bestCityTransferrable int = -1
+	bestCityTransferMetric := math.MaxFloat64
+	var bestCurrentAgent, bestNewAgent *agent.Agent
+	var bestNewAgentUpdatedRoute []int
+	bestNewAgentUpdatedRouteLength := math.MaxFloat64
+	var bestCurrentAgentUpdatedRoute []int
+	bestCurrentAgentUpdatedRouteLength := math.MaxFloat64
 	for cityNum, agentIDs := range sharedCities {
 		// For each city that is shared between multiple agents, we need to decide which agent will be allocated this city.
 		currentAgentAllocated := CityAgentMap[cityNum]
@@ -144,6 +152,10 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 
 		bestAgentRouteLengthDifference := currentAgentRouteLengthDifference
 		bestAgentRouteLengthWithCity := currentAgentAllocated.BestRouteLength
+
+
+		var bestNewRoute []int
+		var bestNewRouteLength float64
 
 		for _, agentID := range agentIDs {
 			if agentID == currentAgentAllocated.AgentID {
@@ -166,6 +178,9 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 					bestAgentLength = currentRouteLengthWithoutCity + candidateRouteLengthWithCity // just a parameter to compare and decide which agent would suit the best
 					bestAgentForCity = ag
 					bestAgentRouteLengthWithCity = candidateRouteLengthWithCity
+					// Updating bestRoute for the best Agent since this will affect the further iterations
+					bestNewRoute = candidateRouteWithCity
+					bestNewRouteLength = candidateRouteLengthWithCity
 				}
 			}
 		}
@@ -188,12 +203,34 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 			bestAgentRouteLengthDifferenceNorm = bestAgentRouteLengthDifference / totalDifference
 		}
 
-		// After Finding the Best Agent for the shared city --> we update the allocations
-		bestAgentForCity.AllocatedCities = append(bestAgentForCity.AllocatedCities, cityNum)
-		bestAgentForCity.NumCitiesAllocated = len(bestAgentForCity.AllocatedCities)
-		CityAgentMap[cityNum] = bestAgentForCity
-		currentAgentAllocated.AllocatedCities = removeCityFromRoute(currentAgentAllocated.AllocatedCities, cityNum)
-		currentAgentAllocated.NumCitiesAllocated = len(currentAgentAllocated.AllocatedCities)
+		if bestAgentLength < bestCityTransferMetric {
+			bestCityTransferMetric = bestAgentLength
+			bestCityTransferrable = cityNum
+			bestCurrentAgent = currentAgentAllocated
+			bestNewAgent = bestAgentForCity
+			bestCurrentAgentUpdatedRoute = currentRouteWithoutCity
+			bestCurrentAgentUpdatedRouteLength = currentRouteLengthWithoutCity
+			bestNewAgentUpdatedRoute = bestNewRoute
+			bestNewAgentUpdatedRouteLength = bestNewRouteLength
+		}
+	}
+
+	if bestCityTransferrable == -1 {
+		return false, -1, -1, nil, -1 // No transfer happened
+	}
+
+	// After Finding the Best Agent for the best shared city --> we update the allocations
+	bestNewAgent.AllocatedCities = append(bestNewAgent.AllocatedCities, bestCityTransferrable)
+	bestNewAgent.NumCitiesAllocated = len(bestNewAgent.AllocatedCities)
+	bestNewAgent.BestRoute = bestNewAgentUpdatedRoute
+	bestNewAgent.BestRouteLength = bestNewAgentUpdatedRouteLength
+	CityAgentMap[bestCityTransferrable] = bestNewAgent
+
+	bestCurrentAgent.AllocatedCities = removeCityFromRoute(bestCurrentAgent.AllocatedCities, bestCityTransferrable)
+	bestCurrentAgent.NumCitiesAllocated = len(bestCurrentAgent.AllocatedCities)
+	// Updating the bestRoute for the Current Allocated Agent since this will affect the further iterations
+	bestCurrentAgent.BestRoute = bestCurrentAgentUpdatedRoute
+	bestCurrentAgent.BestRouteLength = bestCurrentAgentUpdatedRouteLength
 
 		// Remove the new City from the DistanceIndex for the current Allocated Agent
 		// This must happen BEFORE explicitPheromoneTransfer so cloneHeap correctly ignores it.

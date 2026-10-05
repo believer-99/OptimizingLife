@@ -103,7 +103,7 @@ func main() {
 	maxWorkers := 5
 
 	// Global ACO params
-	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.95, 30, 100, 0.3)
+	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.60, 30, 100, 0.3)
 	tau0 := 0.1
 
 	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs_ProposedPheromoneTransfer.csv")
