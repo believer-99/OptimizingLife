@@ -124,7 +124,7 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			areSharedCitiesTransferred = false
 		}
 		if areSharedCitiesTransferred {
-			happened, city, agentID, predRoute, predLen := CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
+			happened, city, agentID, predRoute, predLen := CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, distIndex)
 			if happened {
 				t := &results.TransferTracking{
 					AgentID:              agentID,

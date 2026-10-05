@@ -138,6 +138,8 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 	bestNewAgentUpdatedRouteLength := math.MaxFloat64
 	var bestCurrentAgentUpdatedRoute []int
 	bestCurrentAgentUpdatedRouteLength := math.MaxFloat64
+	var bestCurrentAgentRouteLengthDifferenceNorm float64
+	var bestNewAgentRouteLengthDifferenceNorm float64
 	for cityNum, agentIDs := range sharedCities {
 		// For each city that is shared between multiple agents, we need to decide which agent will be allocated this city.
 		currentAgentAllocated := CityAgentMap[cityNum]
@@ -212,6 +214,8 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 			bestCurrentAgentUpdatedRouteLength = currentRouteLengthWithoutCity
 			bestNewAgentUpdatedRoute = bestNewRoute
 			bestNewAgentUpdatedRouteLength = bestNewRouteLength
+			bestCurrentAgentRouteLengthDifferenceNorm = currentAgentRouteLengthDifferenceNorm
+			bestNewAgentRouteLengthDifferenceNorm = bestAgentRouteLengthDifferenceNorm
 		}
 	}
 
@@ -232,24 +236,24 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 	bestCurrentAgent.BestRoute = bestCurrentAgentUpdatedRoute
 	bestCurrentAgent.BestRouteLength = bestCurrentAgentUpdatedRouteLength
 
-		// Remove the new City from the DistanceIndex for the current Allocated Agent
-		// This must happen BEFORE explicitPheromoneTransfer so cloneHeap correctly ignores it.
-		distIndex.Allocated[currentAgentAllocated.AgentID][cityNum] = false
+	// Remove the new City from the DistanceIndex for the current Allocated Agent
+	// This must happen BEFORE explicitPheromoneTransfer so cloneHeap correctly ignores it.
+	distIndex.Allocated[bestCurrentAgent.AgentID][bestCityTransferrable] = false
 
-		explicitPheromoneTransfer(distIndex, currentAgentAllocated, bestAgentForCity, cityNum, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm)
+	explicitPheromoneTransfer(distIndex, bestCurrentAgent, bestNewAgent, bestCityTransferrable, bestNewAgentRouteLengthDifferenceNorm, bestCurrentAgentRouteLengthDifferenceNorm)
 
-		// Now We need to Update the DistanceIndex after the Pheromone Transfer is completed
-		// Add the new City to the DistanceIndex for the new Allocated Agent
-		distIndex.Allocated[bestAgentForCity.AgentID][cityNum] = true
-		// push the new incoming city into the heaps of the new Agent since its now a part of its allocated cities
-		for city := 0; city < matsp.NumCities; city++ {
-			heap.Push(distIndex.Heaps[bestAgentForCity.AgentID][city], DistanceEntry{
-				CityID:   cityNum, // sharedCity
-				Distance: matsp.Distance[city][cityNum],
-			})
-		}
-
+	// Now We need to Update the DistanceIndex after the Pheromone Transfer is completed
+	// Add the new City to the DistanceIndex for the new Allocated Agent
+	distIndex.Allocated[bestNewAgent.AgentID][bestCityTransferrable] = true
+	// push the new incoming city into the heaps of the new Agent since its now a part of its allocated cities
+	for city := 0; city < matsp.NumCities; city++ {
+		heap.Push(distIndex.Heaps[bestNewAgent.AgentID][city], DistanceEntry{
+			CityID:   bestCityTransferrable, // sharedCity
+			Distance: matsp.Distance[city][bestCityTransferrable],
+		})
 	}
+
+	return true, bestCityTransferrable, bestNewAgent.AgentID, bestNewAgentUpdatedRoute, bestNewAgentUpdatedRouteLength
 }
 
 func explicitPheromoneTransfer(distIndex *DistanceIndex, currentAgent, newAgent *agent.Agent, sharedCity int, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64) {
