@@ -242,6 +242,20 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 
 	explicitPheromoneTransfer(distIndex, bestCurrentAgent, bestNewAgent, bestCityTransferrable, bestNewAgentRouteLengthDifferenceNorm, bestCurrentAgentRouteLengthDifferenceNorm)
 
+	rho := params.Rho
+	deltaPheromone := rho * (1.0 / bestNewAgentUpdatedRouteLength)
+	route := bestNewAgentUpdatedRoute
+	if len(route) > 1 {
+		for i := 0; i < len(route)-1; i++ {
+			city1, city2 := route[i], route[i+1]
+			bestNewAgent.PheromoneMatrixPointer.PheromoneMatrix[city1][city2] += deltaPheromone
+			bestNewAgent.PheromoneMatrixPointer.PheromoneMatrix[city2][city1] += deltaPheromone
+		}
+		city1, city2 := route[len(route)-1], route[0]
+		bestNewAgent.PheromoneMatrixPointer.PheromoneMatrix[city1][city2] += deltaPheromone
+		bestNewAgent.PheromoneMatrixPointer.PheromoneMatrix[city2][city1] += deltaPheromone
+	}
+
 	// Now We need to Update the DistanceIndex after the Pheromone Transfer is completed
 	// Add the new City to the DistanceIndex for the new Allocated Agent
 	distIndex.Allocated[bestNewAgent.AgentID][bestCityTransferrable] = true
