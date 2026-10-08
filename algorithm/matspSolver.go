@@ -7,6 +7,7 @@ import (
 	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/problem"
 	"github.com/believer-99/MTP/results"
+	plotpkg "github.com/believer-99/MTP/results/MasterSlaveGreedyEnhancedProperGraphs"
 )
 
 func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *problem.MATSP) [][]float64 {
@@ -26,7 +27,7 @@ func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *
 
 // SolveMATSP takes the original TSP problem, the agents, and their city maps.
 // It solves the TSP for each agent individually based on their allocated cities.
-func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, sharedCitiesBetween2Agents map[AgentPair][]int, runID int) (bestRoutes [][]int, bestRouteLength float64) {
+func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, sharedCitiesBetween2Agents map[AgentPair][]int, runID int) (bestRoutes [][]int, bestRouteLength float64) {
 	problemBestRoutes := make([][]int, len(agents))
 	problemBestRouteLength := 0.0
 	iterationLengths := make([]float64, params.NumIterations)
@@ -46,7 +47,7 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			cityMaps[k] = cityMap
 			numCities := ag.NumCitiesAllocated
 			if numIteration == 0 {
-				agents[k].PheromoneMatrixPointer = agent.NewPheromone(originalTSP.NumCities, tau0)
+				agents[k].PheromoneMatrixPointer = agent.NewPheromone(originalTSP.NumCities, agents[k].Tau0)
 			} // else Implicit Transfer of pheromone matrix from previous iteration since we are using the same pointer
 
 			if numCities <= 1 {
@@ -142,6 +143,6 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			problemBestRoutes = bestRoutes
 		}
 	}
-	results.PlotIterationResults(originalTSP.Name, runID, iterationLengths)
+	plotpkg.PlotIterationResults(originalTSP.Name, runID, iterationLengths)
 	return problemBestRoutes, problemBestRouteLength
 }

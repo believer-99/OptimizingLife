@@ -35,7 +35,7 @@ type Result struct {
 	Error           error
 }
 
-func solveMATSPInstance(job Job, params *config.ACSParams, tau0 float64) Result {
+func solveMATSPInstance(job Job, params *config.ACSParams) Result {
 	res := Result{
 		InstanceName: job.InstanceName,
 		RunID:        job.RunID,
@@ -59,9 +59,10 @@ func solveMATSPInstance(job Job, params *config.ACSParams, tau0 float64) Result 
 	sharedCities, sharedCitiesBetween2Agents := algorithm.CalculateSharedCities(matsp, memValues)
 	res.NumSharedCities = len(sharedCities)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
-	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0)
+	tau0values := algorithm.CalculateOriginalGreedyBestSolutionForClusters(clusters, dist)
+	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0values)
 
-	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap, sharedCitiesBetween2Agents, job.RunID)
+	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, sharedCities, CityAgentMap, sharedCitiesBetween2Agents, job.RunID)
 	res.BestRouteLen = bestRouteLength
 
 	return res
@@ -69,13 +70,13 @@ func solveMATSPInstance(job Job, params *config.ACSParams, tau0 float64) Result 
 
 // worker is a goroutine that constantly pulls jobs from the jobs channel, executes them,
 // and sends the output to the results channel.
-func worker(id int, jobs <-chan Job, resultsChan chan<- Result, params *config.ACSParams, tau0 float64, wg *sync.WaitGroup, runsPerInstance int) {
+func worker(id int, jobs <-chan Job, resultsChan chan<- Result, params *config.ACSParams, wg *sync.WaitGroup, runsPerInstance int) {
 	defer wg.Done()
 	for job := range jobs {
 		appLog.Printf("Worker %d starting job: %s (Run %d/%d)\n", id, job.InstanceName, job.RunID, runsPerInstance)
 		startTime := time.Now()
 
-		res := solveMATSPInstance(job, params, tau0)
+		res := solveMATSPInstance(job, params)
 
 		appLog.Printf("Worker %d finished job: %s (Run %d/%d) in %v\n", id, job.InstanceName, job.RunID, runsPerInstance, time.Since(startTime))
 		resultsChan <- res
@@ -102,8 +103,7 @@ func main() {
 	maxWorkers := 5
 
 	// Global ACO params
-	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.60, 30, 100, 0.3)
-	tau0 := 0.1
+	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.95, 30, 100, 0.3)
 
 	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs_MasterSlave.csv")
 	if err != nil {
@@ -122,7 +122,7 @@ func main() {
 	// 2. Start the Worker Pool
 	for w := 1; w <= maxWorkers; w++ {
 		wg.Add(1)
-		go worker(w, jobs, resultsChan, params, tau0, &wg, runsPerInstance)
+		go worker(w, jobs, resultsChan, params, &wg, runsPerInstance)
 	}
 
 	// 3. Dispatch all jobs into the channel
