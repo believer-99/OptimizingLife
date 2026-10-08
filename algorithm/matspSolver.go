@@ -7,7 +7,6 @@ import (
 	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/problem"
 	"github.com/believer-99/MTP/results"
-	plotpkg "github.com/believer-99/MTP/results/MasterSlaveGreedyEnhancedProperGraphs"
 )
 
 func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *problem.MATSP) [][]float64 {
@@ -31,7 +30,7 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 	problemBestRoutes := make([][]int, len(agents))
 	problemBestRouteLength := 0.0
 	iterationLengths := make([]float64, params.NumIterations)
-	var areSharedCitiesTransferred = false
+	var areSharedCitiesTransferred = true
 
 	var activeTransfers []*results.TransferTracking
 
@@ -112,18 +111,18 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 				t.ActualConvergedRouteLength = currentActualLength
 
 				// Plot results
-				results.PlotConvergence(originalTSP.Name, runID, t)
+				//results.PlotConvergence(originalTSP.Name, runID, t)
 			}
 		}
 
 		iterationLengths[numIteration] = bestRouteLength
 		// calculate possible transfer of cities for all shared cities and also explicity transfer Pheromones!
 		// The Master wants the sharedCities to be transferred only after each 20 iterations
-		if numIteration >= 20 && numIteration%20 == 0 {
-			areSharedCitiesTransferred = true
-		} else {
-			areSharedCitiesTransferred = false
-		}
+		// if numIteration >= 20 && numIteration%20 == 0 {
+		// 	areSharedCitiesTransferred = true
+		// } else {
+		// 	areSharedCitiesTransferred = false
+		// }
 		if areSharedCitiesTransferred {
 			happened, city, agentID, predRoute, predLen := CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
 			if happened {
@@ -143,6 +142,6 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			problemBestRoutes = bestRoutes
 		}
 	}
-	plotpkg.PlotIterationResults(originalTSP.Name, runID, iterationLengths)
+	results.PlotIterationResults(originalTSP.Name, runID, iterationLengths)
 	return problemBestRoutes, problemBestRouteLength
 }
