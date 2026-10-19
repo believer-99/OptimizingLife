@@ -126,7 +126,7 @@ func insertCityIntoBestPosition(route []int, city int, matsp *problem.MATSP) []i
 	return bestRoute
 }
 
-func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, distIndex *DistanceIndex) (bool, int, int, []int, float64) {
+func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, agents []*agent.Agent, CityAgentMap map[int]*agent.Agent, params *config.ACSParams, distIndex *DistanceIndex) {
 	agentMap := make(map[int]*agent.Agent, len(agents))
 	for _, ag := range agents {
 		agentMap[ag.AgentID] = ag
@@ -220,7 +220,7 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 	}
 
 	if bestCityTransferrable == -1 {
-		return false, -1, -1, nil, -1 // No transfer happened
+		return // No transfer happened
 	}
 
 	// After Finding the Best Agent for the best shared city --> we update the allocations
@@ -266,8 +266,6 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 			Distance: matsp.Distance[city][bestCityTransferrable],
 		})
 	}
-
-	return true, bestCityTransferrable, bestNewAgent.AgentID, bestNewAgentUpdatedRoute, bestNewAgentUpdatedRouteLength
 }
 
 func explicitPheromoneTransfer(distIndex *DistanceIndex, currentAgent, newAgent *agent.Agent, sharedCity int, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64) {
