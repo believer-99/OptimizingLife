@@ -140,10 +140,26 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 	bestCurrentAgentUpdatedRouteLength := math.MaxFloat64
 	var bestCurrentAgentRouteLengthDifferenceNorm float64
 	var bestNewAgentRouteLengthDifferenceNorm float64
+	var bestCurrentAgentCityDirection map[int]int
+
 	for cityNum, agentIDs := range sharedCities {
+
+		currentAgentCityDirection := make(map[int]int)
+
 		// For each city that is shared between multiple agents, we need to decide which agent will be allocated this city.
 		currentAgentAllocated := CityAgentMap[cityNum]
 		currentRoute := append([]int(nil), currentAgentAllocated.BestRoute...)
+
+		// checking the edge direction for the shared city in the current cluster --> before sharedCity is 0 and after sharedCity is 1
+		var direction int = 0
+		for _, city := range currentRoute {
+			if city == cityNum {
+				direction = 1
+			} else {
+				currentAgentCityDirection[city] = direction
+			}
+		}
+
 		currentRouteWithoutCity := removeCityFromRoute(currentRoute, cityNum)
 		currentRouteLengthWithoutCity := routeLengthForRoute(currentRouteWithoutCity, matsp)
 		bestAgentForCity := currentAgentAllocated
@@ -154,7 +170,6 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 
 		bestAgentRouteLengthDifference := currentAgentRouteLengthDifference
 		bestAgentRouteLengthWithCity := currentAgentAllocated.BestRouteLength
-
 
 		var bestNewRoute []int
 		var bestNewRouteLength float64
@@ -216,6 +231,7 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 			bestNewAgentUpdatedRouteLength = bestNewRouteLength
 			bestCurrentAgentRouteLengthDifferenceNorm = currentAgentRouteLengthDifferenceNorm
 			bestNewAgentRouteLengthDifferenceNorm = bestAgentRouteLengthDifferenceNorm
+			bestCurrentAgentCityDirection = currentAgentCityDirection
 		}
 	}
 
@@ -230,6 +246,17 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 	bestNewAgent.BestRouteLength = bestNewAgentUpdatedRouteLength
 	CityAgentMap[bestCityTransferrable] = bestNewAgent
 
+	newAgentCityDirection := make(map[int]int)
+	// checking edge direction for the new (best) agent wrt the sharedCity --> after sharedCity is 1
+	direction := 0
+	for _, city := range bestNewAgent.BestRoute {
+		if city == bestCityTransferrable {
+			direction = 1
+		} else {
+			newAgentCityDirection[city] = direction
+		}
+	}
+
 	bestCurrentAgent.AllocatedCities = removeCityFromRoute(bestCurrentAgent.AllocatedCities, bestCityTransferrable)
 	bestCurrentAgent.NumCitiesAllocated = len(bestCurrentAgent.AllocatedCities)
 	// Updating the bestRoute for the Current Allocated Agent since this will affect the further iterations
@@ -240,7 +267,7 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 	// This must happen BEFORE explicitPheromoneTransfer so cloneHeap correctly ignores it.
 	distIndex.Allocated[bestCurrentAgent.AgentID][bestCityTransferrable] = false
 
-	explicitPheromoneTransfer(distIndex, bestCurrentAgent, bestNewAgent, bestCityTransferrable, bestNewAgentRouteLengthDifferenceNorm, bestCurrentAgentRouteLengthDifferenceNorm)
+	explicitPheromoneTransfer(distIndex, bestCurrentAgent, bestNewAgent, bestCityTransferrable, bestNewAgentRouteLengthDifferenceNorm, bestCurrentAgentRouteLengthDifferenceNorm, bestCurrentAgentCityDirection, newAgentCityDirection)
 
 	rho := params.Rho
 	deltaPheromone := rho * (1.0 / bestNewAgentUpdatedRouteLength)
@@ -268,7 +295,7 @@ func CalculateNewAllocation(matsp *problem.MATSP, sharedCities map[int][]int, ag
 	}
 }
 
-func explicitPheromoneTransfer(distIndex *DistanceIndex, currentAgent, newAgent *agent.Agent, sharedCity int, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64) {
+func explicitPheromoneTransfer(distIndex *DistanceIndex, currentAgent, newAgent *agent.Agent, sharedCity int, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64, currentAgentCityDirection, newAgentCityDirection map[int]int) {
 	currentAgentHeap := distIndex.Heaps[currentAgent.AgentID][sharedCity]
 	newAgentHeap := distIndex.Heaps[newAgent.AgentID][sharedCity]
 
@@ -285,21 +312,32 @@ func explicitPheromoneTransfer(distIndex *DistanceIndex, currentAgent, newAgent 
 		// cluster the longer one into (the length of the smaller one) clusters
 		if len(currentAgentSortedCities) > len(newAgentSortedCities) {
 			agentVirtualClusters = clusterByDistance(currentAgentSortedCities, len(newAgentSortedCities))
-			performPheromoneTransfer(newAgent, currentAgent, sharedCity, agentVirtualClusters, newAgentSortedCities, true, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm)
+			performPheromoneTransfer(newAgent, currentAgent, sharedCity, agentVirtualClusters, newAgentSortedCities, true, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm, currentAgentCityDirection, newAgentCityDirection)
 		} else {
 			agentVirtualClusters = clusterByDistance(newAgentSortedCities, len(currentAgentSortedCities))
-			performPheromoneTransfer(currentAgent, newAgent, sharedCity, agentVirtualClusters, currentAgentSortedCities, false, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm)
+			performPheromoneTransfer(currentAgent, newAgent, sharedCity, agentVirtualClusters, currentAgentSortedCities, false, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm, currentAgentCityDirection, newAgentCityDirection)
 		}
 	} else {
 		for i := 0; i < len(currentAgentSortedCities); i++ {
 			currentAgentCity := currentAgentSortedCities[i].CityID
 			newAgentCity := newAgentSortedCities[i].CityID
 
-			newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*currentAgentRouteLengthDifferenceNorm
-			newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+			currentDir := currentAgentCityDirection[currentAgentCity]
+			newDir := newAgentCityDirection[newAgentCity]
 
-			currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
-			currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*currentAgentRouteLengthDifferenceNorm
+			if currentDir == newDir {
+				newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*currentAgentRouteLengthDifferenceNorm
+				newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+				currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+				currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*currentAgentRouteLengthDifferenceNorm
+			} else {
+				newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*currentAgentRouteLengthDifferenceNorm
+				newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity] = newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*bestAgentRouteLengthDifferenceNorm + currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+				currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][currentAgentCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[newAgentCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+				currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity] = currentAgent.PheromoneMatrixPointer.PheromoneMatrix[currentAgentCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + newAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newAgentCity]*currentAgentRouteLengthDifferenceNorm
+			}
 		}
 	}
 }
@@ -417,7 +455,7 @@ func clusterByDistance(
 	return clusters
 }
 
-func performPheromoneTransfer(smallerAgent, biggerAgent *agent.Agent, sharedCity int, biggerAgentVirtualClusters []VirtualCluster, smallerAgentSortedCities []DistanceEntry, isSmallerAgentNewAgent bool, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64) {
+func performPheromoneTransfer(smallerAgent, biggerAgent *agent.Agent, sharedCity int, biggerAgentVirtualClusters []VirtualCluster, smallerAgentSortedCities []DistanceEntry, isSmallerAgentNewAgent bool, bestAgentRouteLengthDifferenceNorm, currentAgentRouteLengthDifferenceNorm float64, currentAgentCityDirection, newAgentCityDirection map[int]int) {
 
 	for smallerAgentCityNum := 0; smallerAgentCityNum < len(smallerAgentSortedCities); smallerAgentCityNum++ {
 		smallerAgentCity := smallerAgentSortedCities[smallerAgentCityNum].CityID
@@ -429,25 +467,46 @@ func performPheromoneTransfer(smallerAgent, biggerAgent *agent.Agent, sharedCity
 			if isSmallerAgentNewAgent {
 				newClusterCity := smallerAgentCity
 				correspondingClusterCity := biggerAgentCity
-				// update the pheromones for the edge (sharedCity, newClusterCity) for the new Allocated Agent
-				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
-				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+				newDir := newAgentCityDirection[newClusterCity]
+				currentDir := currentAgentCityDirection[correspondingClusterCity]
 
-				// update the pheromones for the edge (sharedCity, correspondingClusterCity) for the Current Allocated Agent
-				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
-				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+				if newDir == currentDir {
+					// update the pheromones for the edge (sharedCity, newClusterCity) for the new Allocated Agent
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+					// update the pheromones for the edge (sharedCity, correspondingClusterCity) for the Current Allocated Agent
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+				} else {
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
+				}
 
 			} else {
 				newClusterCity := biggerAgentCity
 				correspondingClusterCity := smallerAgentCity
+				newDir := newAgentCityDirection[newClusterCity]
+				currentDir := currentAgentCityDirection[correspondingClusterCity]
 
-				// update the pheromones for the edge (sharedCity, newClusterCity) for the new Allocated Agent
-				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
-				biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+				if newDir == currentDir {
+					// update the pheromones for the edge (sharedCity, newClusterCity) for the new Allocated Agent
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
 
-				// update the pheromones for the edge (sharedCity, correspondingClusterCity) for the Current Allocated Agent
-				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
-				smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+					// update the pheromones for the edge (sharedCity, correspondingClusterCity) for the Current Allocated Agent
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+				} else {
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*currentAgentRouteLengthDifferenceNorm
+					biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity] = biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*bestAgentRouteLengthDifferenceNorm + smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][correspondingClusterCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[newClusterCity][sharedCity]*currentAgentRouteLengthDifferenceNorm
+					smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity] = smallerAgent.PheromoneMatrixPointer.PheromoneMatrix[correspondingClusterCity][sharedCity]*bestAgentRouteLengthDifferenceNorm + biggerAgent.PheromoneMatrixPointer.PheromoneMatrix[sharedCity][newClusterCity]*currentAgentRouteLengthDifferenceNorm
+				}
 			}
 		}
 
