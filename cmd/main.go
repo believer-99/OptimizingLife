@@ -59,10 +59,11 @@ func solveMATSPInstance(job Job, params *config.ACSParams) Result {
 	sharedCities, _ := algorithm.CalculateSharedCities(matsp, memValues)
 	res.NumSharedCities = len(sharedCities)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
-	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0)
+	tau0values := algorithm.CalculateOriginalGreedyBestSolutionForClusters(clusters, dist)
+	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0values)
 	distIndex := algorithm.CreateDistanceIndex(job.NumAgents, numCities, dist, agents)
 
-	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap, distIndex, job.RunID)
+	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, sharedCities, CityAgentMap, distIndex, job.RunID)
 	res.BestRouteLen = bestRouteLength
 
 	return res
@@ -70,7 +71,7 @@ func solveMATSPInstance(job Job, params *config.ACSParams) Result {
 
 // worker is a goroutine that constantly pulls jobs from the jobs channel, executes them,
 // and sends the output to the results channel.
-func worker(id int, jobs <-chan Job, resultsChan chan<- Result, params *config.ACSParams, tau0 float64, wg *sync.WaitGroup, runsPerInstance int) {
+func worker(id int, jobs <-chan Job, resultsChan chan<- Result, params *config.ACSParams, wg *sync.WaitGroup, runsPerInstance int) {
 	defer wg.Done()
 	for job := range jobs {
 		appLog.Printf("Worker %d starting job: %s (Run %d/%d)\n", id, job.InstanceName, job.RunID, runsPerInstance)
@@ -104,7 +105,6 @@ func main() {
 
 	// Global ACO params
 	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.60, 30, 100, 0.3)
-	tau0 := 0.1
 
 	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs_ProposedPheromoneTransfer.csv")
 	if err != nil {
@@ -123,7 +123,7 @@ func main() {
 	// 2. Start the Worker Pool
 	for w := 1; w <= maxWorkers; w++ {
 		wg.Add(1)
-		go worker(w, jobs, resultsChan, params, tau0, &wg, runsPerInstance)
+		go worker(w, jobs, resultsChan, params, &wg, runsPerInstance)
 	}
 
 	// 3. Dispatch all jobs into the channel

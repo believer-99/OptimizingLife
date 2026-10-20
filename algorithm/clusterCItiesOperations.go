@@ -33,32 +33,50 @@ func ClusterCitiesByCentroid(cityCoords []readDatset.CoordPair, centroids []Coor
 func CalculateOriginalGreedyBestSolutionForClusters(clusters [][]int, dist [][]float64) []float64 {
 	tau0Values := make([]float64, len(clusters))
 	// Calculate the greedy best solution for each cluster and store the result
-	// in tau0Values and BestRouteLength in BestRouteLengthForCluster
+	// in tau0Values (tau0 = 1 / (n * L_nn))
 	for i := 0; i < len(clusters); i++ {
-		BestRouteLengthForCluster := 0.0
-		bestRouteOfCluster := make([]int, 0)
 		tempCities := clusters[i]
-		visited := make(map[int]bool, len(tempCities))
-		// Find the nearest neighbour of the first city in the cluster
-		for cityIdx := 0; cityIdx < len(tempCities); cityIdx++ {
-			currCity := tempCities[cityIdx]
+		n := len(tempCities)
+		if n <= 1 {
+			tau0Values[i] = 0.1
+			continue
+		}
+
+		visited := make(map[int]bool, n)
+		startCity := tempCities[0]
+		currCity := startCity
+		visited[currCity] = true
+
+		bestRouteLengthForCluster := 0.0
+
+		for step := 1; step < n; step++ {
 			nearestCity := -1
 			nearestCityDistance := math.MaxFloat64
-			for cityIdx1 := 0; cityIdx1 < len(tempCities); cityIdx1++ {
-				if !visited[cityIdx1] {
-					distBetweenCities := dist[currCity][cityIdx1]
-					if distBetweenCities < nearestCityDistance {
-						nearestCityDistance = distBetweenCities
-						nearestCity = cityIdx1
+			for _, nextCity := range tempCities {
+				if !visited[nextCity] {
+					d := dist[currCity][nextCity]
+					if d < nearestCityDistance {
+						nearestCityDistance = d
+						nearestCity = nextCity
 					}
 				}
 			}
-			bestRouteOfCluster = append(bestRouteOfCluster, nearestCity)
-			visited[nearestCity] = true
-			BestRouteLengthForCluster += nearestCityDistance
+			if nearestCity != -1 {
+				visited[nearestCity] = true
+				bestRouteLengthForCluster += nearestCityDistance
+				currCity = nearestCity
+			}
 		}
-		denominator := (float64(len(clusters[i]))) * (BestRouteLengthForCluster)
-		tau0Values[i] = 1.0 / denominator
+
+		// Close the tour back to the starting city
+		bestRouteLengthForCluster += dist[currCity][startCity]
+
+		denominator := float64(n) * bestRouteLengthForCluster
+		if denominator > 0 {
+			tau0Values[i] = 1.0 / denominator
+		} else {
+			tau0Values[i] = 0.1
+		}
 	}
 	return tau0Values
 }
