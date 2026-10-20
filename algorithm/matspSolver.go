@@ -4,6 +4,7 @@ import (
 	"github.com/believer-99/MTP/agent"
 	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/problem"
+	"github.com/believer-99/MTP/results"
 )
 
 func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *problem.MATSP) [][]float64 {
@@ -23,9 +24,11 @@ func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *
 
 // SolveMATSP takes the original TSP problem, the agents, and their city maps.
 // It solves the TSP for each agent individually based on their allocated cities.
-func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, sharedCitiesBetween2Agents map[AgentPair][]int) (bestRoutes [][]int, bestRouteLength float64) {
+func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int) (bestRoutes [][]int, bestRouteLength float64) {
 	problemBestRoutes := make([][]int, len(agents))
 	problemBestRouteLength := 0.0
+	iterationLengths := make([]float64, params.NumIterations)
+
 	for numIteration := 0; numIteration < params.NumIterations; numIteration++ {
 		bestRoutes = make([][]int, len(agents))
 		bestRouteLength := 0.0
@@ -73,12 +76,16 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 			bestRoutes[k] = globalBestRoute
 			bestRouteLength += localBestRouteLength
 		}
-		// calculate possible transfer of cities for all shared cities and also Implicity transfer Pheromones!
-		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, sharedCitiesBetween2Agents)
+
+		iterationLengths[numIteration] = bestRouteLength
+		// Calculate possible transfer of cities for all shared cities and explicitly transfer pheromones
+		CalculateNewAllocation(originalTSP, sharedCities, agents, CityAgentMap, params, distIndex)
+
 		if problemBestRouteLength == 0 || bestRouteLength < problemBestRouteLength {
 			problemBestRouteLength = bestRouteLength
 			problemBestRoutes = bestRoutes
 		}
 	}
+	results.PlotIterationResults(originalTSP.Name, runID, iterationLengths)
 	return problemBestRoutes, problemBestRouteLength
 }

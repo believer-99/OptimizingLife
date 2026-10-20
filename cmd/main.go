@@ -26,12 +26,13 @@ type Job struct {
 
 // Result captures the output of a single Job.
 type Result struct {
-	InstanceName string
-	RunID        int
-	NumCities    int
-	NumAgents    int
-	BestRouteLen float64
-	Error        error
+	InstanceName    string
+	RunID           int
+	NumCities       int
+	NumAgents       int
+	NumSharedCities int
+	BestRouteLen    float64
+	Error           error
 }
 
 func solveMATSPInstance(job Job, params *config.ACSParams) Result {
@@ -55,12 +56,13 @@ func solveMATSPInstance(job Job, params *config.ACSParams) Result {
 	}
 
 	matsp := problem.NewMATSP(dist, edgeWeightType, TSPName, numCities, job.NumAgents)
-	sharedCities, sharedCitiesBetween2Agents := algorithm.CalculateSharedCities(matsp, memValues)
+	sharedCities, _ := algorithm.CalculateSharedCities(matsp, memValues)
+	res.NumSharedCities = len(sharedCities)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
-	tau0values := algorithm.CalculateOriginalGreedyBestSolutionForClusters(clusters, dist)
-	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0values)
+	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0)
+	distIndex := algorithm.CreateDistanceIndex(job.NumAgents, numCities, dist, agents)
 
-	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, sharedCities, CityAgentMap, sharedCitiesBetween2Agents)
+	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap, distIndex, job.RunID)
 	res.BestRouteLen = bestRouteLength
 
 	return res
@@ -68,15 +70,15 @@ func solveMATSPInstance(job Job, params *config.ACSParams) Result {
 
 // worker is a goroutine that constantly pulls jobs from the jobs channel, executes them,
 // and sends the output to the results channel.
-func worker(id int, jobs <-chan Job, resultsChan chan<- Result, params *config.ACSParams, wg *sync.WaitGroup) {
+func worker(id int, jobs <-chan Job, resultsChan chan<- Result, params *config.ACSParams, tau0 float64, wg *sync.WaitGroup, runsPerInstance int) {
 	defer wg.Done()
 	for job := range jobs {
-		appLog.Printf("Worker %d starting job: %s (Run %d/20)\n", id, job.InstanceName, job.RunID)
+		appLog.Printf("Worker %d starting job: %s (Run %d/%d)\n", id, job.InstanceName, job.RunID, runsPerInstance)
 		startTime := time.Now()
 
 		res := solveMATSPInstance(job, params)
 
-		appLog.Printf("Worker %d finished job: %s (Run %d/20) in %v\n", id, job.InstanceName, job.RunID, time.Since(startTime))
+		appLog.Printf("Worker %d finished job: %s (Run %d/%d) in %v\n", id, job.InstanceName, job.RunID, runsPerInstance, time.Since(startTime))
 		resultsChan <- res
 	}
 }
@@ -86,21 +88,25 @@ func main() {
 	log.SetOutput(io.Discard)
 
 	// The 15 instances in the base paper
+	// instances := []string{
+	// 	"d657", "u724", "dsj1000", "pr1002", "u1060",
+	// 	"d1291", "rl1304", "rl1323", "nrw1379", "vm1748",
+	// 	"rl1889", "u1817", "u2152", "pr2392", "pcb3038",
+	// }
 	instances := []string{
-		"d657", "u724", "dsj1000", "pr1002", "u1060",
-		"d1291", "rl1304", "rl1323", "nrw1379", "vm1748",
-		"rl1889", "u1817", "u2152", "pr2392", "pcb3038",
+		"d657", "pr1002",
+		"rl1889", "pcb3038",
 	}
 
-	runsPerInstance := 20
+	runsPerInstance := 5
 	numAgents := 10
 	maxWorkers := 5
 
 	// Global ACO params
-	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.95, 30, 100, 0.3)
-	//tau0 := 0.1
+	params := config.NewACSParams(1.00, 3.00, 0.07, 0.06, 0.60, 30, 100, 0.3)
+	tau0 := 0.1
 
-	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs.csv")
+	allRunsFile, allRunsWriter, err := results.SetupRawResultsCSV("results/results_all_runs_ProposedPheromoneTransfer.csv")
 	if err != nil {
 		appLog.Fatalf("Failed to setup raw results CSV: %v", err)
 	}
@@ -117,7 +123,7 @@ func main() {
 	// 2. Start the Worker Pool
 	for w := 1; w <= maxWorkers; w++ {
 		wg.Add(1)
-		go worker(w, jobs, resultsChan, params, &wg)
+		go worker(w, jobs, resultsChan, params, tau0, &wg, runsPerInstance)
 	}
 
 	// 3. Dispatch all jobs into the channel
@@ -146,9 +152,9 @@ func main() {
 	// This loop will run until the results channel is closed (which happens when all workers finish)
 	for res := range resultsChan {
 		completedJobs++
-		appLog.Printf("Progress: %d/%d (%.1f%%) | Result for %s (Run %d): %f",
+		appLog.Printf("Progress: %d/%d (%.1f%%) | Result for %s (Run %d): %f | SharedCities: %d",
 			completedJobs, totalJobs, float64(completedJobs)/float64(totalJobs)*100,
-			res.InstanceName, res.RunID, res.BestRouteLen)
+			res.InstanceName, res.RunID, res.BestRouteLen, res.NumSharedCities)
 
 		errStr := ""
 		if res.Error != nil {
@@ -156,14 +162,15 @@ func main() {
 		}
 
 		// Write to raw CSV immediately using the new package
-		results.WriteRawResult(allRunsWriter, res.InstanceName, res.RunID, res.NumCities, res.NumAgents, res.BestRouteLen, errStr)
+		results.WriteRawResult(allRunsWriter, res.InstanceName, res.RunID, res.NumCities, res.NumAgents, res.NumSharedCities, res.BestRouteLen, errStr)
 
 		// Store data in memory for summary calculations, ignoring failed runs
 		if res.Error == nil {
 			if _, exists := summaryData[res.InstanceName]; !exists {
 				summaryData[res.InstanceName] = &results.InstanceStats{
-					NumCities: res.NumCities,
-					Lengths:   make([]float64, 0, runsPerInstance),
+					NumCities:       res.NumCities,
+					NumSharedCities: res.NumSharedCities,
+					Lengths:         make([]float64, 0, runsPerInstance),
 				}
 			}
 			summaryData[res.InstanceName].Lengths = append(summaryData[res.InstanceName].Lengths, res.BestRouteLen)
@@ -171,7 +178,7 @@ func main() {
 	}
 
 	// 6. Write the summary CSV file using the new package
-	err = results.WriteSummaryCSV("results/results_summary.csv", numAgents, instances, summaryData)
+	err = results.WriteSummaryCSV("results/results_summary_ProposedPheromoneTransfer.csv", numAgents, instances, summaryData)
 	if err != nil {
 		appLog.Fatalf("Failed to write summary CSV: %v", err)
 	}

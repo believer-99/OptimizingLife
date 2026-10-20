@@ -9,8 +9,9 @@ import (
 
 // InstanceStats holds data for calculating summary statistics
 type InstanceStats struct {
-	NumCities int
-	Lengths   []float64
+	NumCities       int
+	NumSharedCities int
+	Lengths         []float64
 }
 
 // SetupRawResultsCSV creates the file and writes the header
@@ -23,18 +24,19 @@ func SetupRawResultsCSV(filePath string) (*os.File, *csv.Writer, error) {
 		return nil, nil, err
 	}
 	writer := csv.NewWriter(file)
-	writer.Write([]string{"InstanceName", "RunID", "NumCities", "NumAgents", "BestRouteLength", "Error"})
+	writer.Write([]string{"InstanceName", "RunID", "NumCities", "NumAgents", "NumSharedCities", "BestRouteLength", "Error"})
 	writer.Flush()
 	return file, writer, nil
 }
 
 // WriteRawResult writes a single run's result to the CSV
-func WriteRawResult(writer *csv.Writer, instanceName string, runID, numCities, numAgents int, bestRouteLen float64, errStr string) {
+func WriteRawResult(writer *csv.Writer, instanceName string, runID, numCities, numAgents, numSharedCities int, bestRouteLen float64, errStr string) {
 	writer.Write([]string{
 		instanceName,
 		fmt.Sprintf("%d", runID),
 		fmt.Sprintf("%d", numCities),
 		fmt.Sprintf("%d", numAgents),
+		fmt.Sprintf("%d", numSharedCities),
 		fmt.Sprintf("%f", bestRouteLen),
 		errStr,
 	})
@@ -55,7 +57,7 @@ func WriteSummaryCSV(filePath string, numAgents int, instances []string, summary
 	writer := csv.NewWriter(file)
 	defer writer.Flush()
 
-	writer.Write([]string{"InstanceName", "NumCities", "NumAgents", "BestRouteLength_Min", "BestRouteLength_Mean"})
+	writer.Write([]string{"InstanceName", "NumCities", "NumAgents", "NumSharedCities", "BestRouteLength_Min", "BestRouteLength_Mean"})
 
 	for _, instance := range instances {
 		stats, exists := summaryData[instance]
@@ -78,6 +80,7 @@ func WriteSummaryCSV(filePath string, numAgents int, instances []string, summary
 			instance,
 			fmt.Sprintf("%d", stats.NumCities),
 			fmt.Sprintf("%d", numAgents),
+			fmt.Sprintf("%d", stats.NumSharedCities),
 			fmt.Sprintf("%f", min),
 			fmt.Sprintf("%f", mean),
 		})
