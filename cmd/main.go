@@ -59,8 +59,8 @@ func solveMATSPInstance(job Job, params *config.ACSParams) Result {
 	sharedCities, _ := algorithm.CalculateSharedCities(matsp, memValues)
 	res.NumSharedCities = len(sharedCities)
 	clusters := algorithm.ClusterCitiesByCentroid(cityCoords, centroids)
-	tau0values := algorithm.CalculateOriginalGreedyBestSolutionForClusters(clusters, dist)
-	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0values)
+	tau0Values := algorithm.CalculateOriginalGreedyBestSolutionForClusters(clusters, dist)
+	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0Values)
 	distIndex := algorithm.CreateDistanceIndex(job.NumAgents, numCities, dist, agents)
 
 	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, sharedCities, CityAgentMap, distIndex, job.RunID)
