@@ -82,8 +82,6 @@ func routeLengthForRoute(route []int, matsp *problem.MATSP) float64 {
 	}
 	// Add distance from last city back to the first city to complete the tour
 	length += matsp.Distance[route[len(route)-1]][route[0]]
-	// Add distance from last city back to the first city to complete the tour
-	length += matsp.Distance[route[len(route)-1]][route[0]]
 	return length
 }
 
