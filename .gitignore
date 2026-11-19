@@ -3,4 +3,4 @@
 .vscode
 *.csv
 *.xlsx
-*.png
+*.png/rl/data/
