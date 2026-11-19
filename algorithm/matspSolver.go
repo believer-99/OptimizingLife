@@ -3,6 +3,7 @@ package algorithm
 import (
 	"github.com/believer-99/MTP/agent"
 	"github.com/believer-99/MTP/config"
+	"github.com/believer-99/MTP/heuristics"
 	"github.com/believer-99/MTP/problem"
 	"github.com/believer-99/MTP/results"
 )
@@ -68,13 +69,16 @@ func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []ma
 				globalBestRoute[i] = cityMap[localCity]
 			}
 
+			// Perform 2-opt local search on the best route obtained for this agent
+			optRoute, optRouteLength := heuristics.AgentTwoOpt(agents[k], globalBestRoute, localBestRouteLength, originalTSP.Distance, 100)
+
 			// Update agent's properties for that iteration
-			agents[k].BestRoute = globalBestRoute
-			agents[k].BestRouteLength = localBestRouteLength
+			agents[k].BestRoute = optRoute
+			agents[k].BestRouteLength = optRouteLength
 
 			// Update bestRoutes for that iteration
-			bestRoutes[k] = globalBestRoute
-			bestRouteLength += localBestRouteLength
+			bestRoutes[k] = optRoute
+			bestRouteLength += optRouteLength
 		}
 
 		iterationLengths[numIteration] = bestRouteLength
