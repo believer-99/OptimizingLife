@@ -4,3 +4,6 @@
 *.csv
 *.xlsx
 *.png/rl/data/
+/rl/.venv/
+__pycache__/
+.pytest_cache/
