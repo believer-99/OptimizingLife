@@ -110,12 +110,11 @@ func closedRouteLength(route []int, dist [][]float64) float64 {
 
 // SolveMATSP (RL phase, single pass): every agent routes only its own cluster.
 // No ACO, no 2-opt/k-opt, no shared-city reallocation, no iteration loop.
-// For now the route is a placeholder (cluster order); it will be replaced by a RoutePolicy.
+// For now the route is the best nearest-neighbor tour over all starts (baseline); it will be replaced by a RoutePolicy.
 func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int) (bestRoutes [][]int, bestRouteLength float64) {
 	bestRoutes = make([][]int, len(agents))
 	for k, ag := range agents {
-		route := append([]int(nil), ag.AllocatedCities...)
-		length := closedRouteLength(route, originalTSP.Distance)
+		route, length := heuristics.BestNearestNeighbor(ag.AllocatedCities, originalTSP.Distance)
 		ag.BestRoute = route
 		ag.BestRouteLength = length
 		bestRoutes[k] = route
