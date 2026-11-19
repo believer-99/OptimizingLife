@@ -62,7 +62,7 @@ func solveMATSPInstance(job Job, params *config.ACSParams, tau0 float64) Result 
 	agents, cityMaps, CityAgentMap := algorithm.AgentClusterAllocation(clusters, numCities, tau0)
 	distIndex := algorithm.CreateDistanceIndex(job.NumAgents, numCities, dist, agents)
 
-	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap, distIndex, job.RunID)
+	_, bestRouteLength := algorithm.SolveMATSP(matsp, agents, cityMaps, params, tau0, sharedCities, CityAgentMap, distIndex, job.RunID, algorithm.NearestNeighborPolicy{})
 	res.BestRouteLen = bestRouteLength
 
 	return res

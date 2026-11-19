@@ -1,6 +1,8 @@
 package algorithm
 
 import (
+	"fmt"
+
 	"github.com/believer-99/MTP/agent"
 	"github.com/believer-99/MTP/config"
 	"github.com/believer-99/MTP/heuristics"
@@ -110,11 +112,17 @@ func closedRouteLength(route []int, dist [][]float64) float64 {
 
 // SolveMATSP (RL phase, single pass): every agent routes only its own cluster.
 // No ACO, no 2-opt/k-opt, no shared-city reallocation, no iteration loop.
-// For now the route is the best nearest-neighbor tour over all starts (baseline); it will be replaced by a RoutePolicy.
-func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int) (bestRoutes [][]int, bestRouteLength float64) {
+// For now each cluster is routed by the given RoutePolicy (e.g. nearest-neighbor baseline, later RL); it will be replaced by a RoutePolicy.
+func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int, policy RoutePolicy) (bestRoutes [][]int, bestRouteLength float64) {
 	bestRoutes = make([][]int, len(agents))
 	for k, ag := range agents {
-		route, length := heuristics.BestNearestNeighbor(ag.AllocatedCities, originalTSP.Distance)
+		route, length, err := policy.Route(ag.AllocatedCities, originalTSP.Distance)
+		if err == nil {
+			err = validateRoute(route, ag.AllocatedCities)
+		}
+		if err != nil {
+			panic(fmt.Sprintf("policy %s failed on agent %d: %v", policy.Name(), ag.AgentID, err))
+		}
 		ag.BestRoute = route
 		ag.BestRouteLength = length
 		bestRoutes[k] = route
