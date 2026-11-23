@@ -1,3 +1,3 @@
 numpy>=1.26
 pytest>=8
-# torch is installed separately on the GPU PC (see README), added when the model is built
+torch  # CPU build locally: pip install torch --index-url https://download.pytorch.org/whl/cpu ; on the GPU PC use the CUDA build from pytorch.org
