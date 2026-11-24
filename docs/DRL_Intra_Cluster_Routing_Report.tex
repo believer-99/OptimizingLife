@@ -1,0 +1,402 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.9in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{tcolorbox}
+\usepackage{enumitem}
+
+\definecolor{primary}{RGB}{24, 68, 128}
+\definecolor{accent}{RGB}{45, 115, 185}
+\definecolor{codebg}{RGB}{246, 248, 250}
+\definecolor{notebox}{RGB}{238, 245, 255}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=primary,
+  urlcolor=accent,
+  citecolor=primary,
+  pdftitle={Deep Reinforcement Learning for Intra-Cluster MATSP Routing},
+  pdfauthor={MTP Project Report}
+}
+
+\lstset{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\small,
+  frame=single,
+  rulecolor=\color{black!15},
+  breaklines=true,
+  columns=fullflexible
+}
+
+\newtcolorbox{callout}[1]{
+  colback=notebox,
+  colframe=accent,
+  title=\textbf{#1},
+  fonttitle=\small,
+  boxrule=0.6pt,
+  arc=3pt
+}
+
+\title{\vspace{-1cm}\textbf{\Large Deep Reinforcement Learning for Intra-Cluster Routing in Multi-Agent TSP (MATSP)}\\[0.35em]
+\large Complete Technical Report: Architecture, Mathematics, Implementation, and Experimental Results}
+\author{MTP Project --- Branch \texttt{DRL} (Go + PyTorch Pipeline)}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+This report documents the end-to-end design, mathematical foundations, software architecture, and experimental evaluation of a Deep Reinforcement Learning (DRL) system for solving \emph{intra-cluster routing} in the Multi-Agent Traveling Salesperson Problem (MATSP). Starting from a legacy Ant Colony Optimization (ACO) codebase in Go, we decoupled clustering from routing, built a vectorized closed-tour TSP environment in Python, engineered scale-invariant local geometric features, and trained Actor-Critic neural policies using both Advantage Actor-Critic (A2C) and Proximal Policy Optimization (PPO). Evaluated zero-shot on unseen TSPLIB benchmarks (\texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, \texttt{pcb3038}) partitioned into 10 Fuzzy C-Means clusters (42--364 cities per cluster), our best PPO+MLP policy reduces total tour length by \textbf{9.0\%--11.5\%} compared to best-start Nearest-Neighbor, outperforms 100-iteration ACO by \textbf{8\%--13\%} without any local search, and matches or beats ACO+2-opt on \texttt{d657} (0.903 vs.\ 0.910). The document is written step-by-step so that a reader with no prior DRL background can understand both the theory and the exact codebase.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ============================================================================
+\section{Introduction and Problem Formulation}
+% ============================================================================
+
+\subsection{What is the Multi-Agent TSP (MATSP)?}
+In the classical \textbf{Traveling Salesperson Problem (TSP)}, a single agent must visit $N$ cities, visiting each city exactly once, and return to its starting city while minimizing total distance. In the \textbf{Multi-Agent TSP (MATSP)}, $M$ agents share the workload of visiting $N$ cities (in our experiments, $M = 10$ agents and $N \in [657, 3038]$).
+
+Our pipeline divides the MATSP into two stages:
+\begin{enumerate}[nosep]
+  \item \textbf{Clustering (Go):} Fuzzy C-Means (FCM) partitions the $N$ cities into $M=10$ geographic clusters $C_0, C_1, \dots, C_{M-1}$, typically containing between $42$ and $364$ cities each.
+  \item \textbf{Intra-Cluster Routing (DRL):} Each agent $k$ independently computes a shortest \emph{closed tour} visiting every city in its assigned cluster $C_k$.
+\end{enumerate}
+Shared-city reallocation between clusters (used in the legacy ACO pipeline) is intentionally deferred to a later phase so we can isolate, train, and benchmark the intra-cluster RL router cleanly.
+
+\subsection{Mathematical Objective}
+For a cluster $C$ of $n = |C|$ cities with pairwise distance matrix $D \in \mathbb{R}^{n \times n}_{\ge 0}$, a valid closed tour is a permutation $\pi = (\pi_0, \pi_1, \dots, \pi_{n-1})$ of $\{0, 1, \dots, n-1\}$. Its closed tour length is:
+\begin{equation}
+  L(\pi) \;=\; \sum_{t=0}^{n-2} D_{\pi_t, \pi_{t+1}} \;+\; D_{\pi_{n-1}, \pi_0}.
+\end{equation}
+The starting city $\pi_0$ is \emph{not fixed}: any city may serve as the start, because rotating a closed cycle leaves its length unchanged. Across all $M$ clusters, the total MATSP cost is $L_{\text{total}} = \sum_{k=0}^{M-1} L(\pi^{(k)})$.
+
+\subsection{A Beginner's Primer on Reinforcement Learning}
+If you have never worked with Reinforcement Learning (RL), think of tour construction as a step-by-step decision game:
+\begin{itemize}[nosep]
+  \item \textbf{Environment:} Holds the cluster's distance matrix, the current city $c_t$, the starting city $c_0$, and the set of already-visited cities.
+  \item \textbf{State ($s_t$):} A compact numerical summary of where the agent is right now and which nearby unvisited cities are available.
+  \item \textbf{Action ($a_t$):} Choosing which unvisited city to move to next.
+  \item \textbf{Policy ($\pi_\theta(a_t \mid s_t)$):} A neural network with weights $\theta$ that outputs a probability distribution over valid next cities.
+  \item \textbf{Reward ($r_t$):} Immediate feedback after a move. Because RL \emph{maximizes} total reward while TSP \emph{minimizes} total distance, we define the reward as the \emph{negative} distance traveled:
+  \begin{equation}
+    r_t = \begin{cases}
+      -D_{c_t, c_{t+1}} & \text{if } t < n - 2, \\
+      -D_{c_{n-2}, c_{n-1}} - D_{c_{n-1}, c_0} & \text{if } t = n - 2 \text{ (final step includes closing edge).}
+    \end{cases}
+  \end{equation}
+  Summing all rewards in an episode gives the exact negative closed tour length: $\sum_{t=0}^{n-2} r_t = -L(\pi)$.
+  \item \textbf{Return ($R_t$):} The sum of rewards from step $t$ to the end of the tour: $R_t = \sum_{k=t}^{n-2} \gamma^{k-t} r_k$. Since TSP tours are finite and every edge matters equally, we use discount factor $\gamma = 1.0$, so $R_t$ is simply the negative length of the remaining tour.
+  \item \textbf{Critic / Value Function ($V_\phi(s_t)$):} A second neural network with weights $\phi$ that predicts the expected remaining return $\mathbb{E}[R_t \mid s_t]$ from state $s_t$.
+  \item \textbf{Advantage ($A_t$):} How much better or worse the actual outcome was compared to the Critic's expectation ($A_t \approx R_t - V_\phi(s_t)$). If $A_t > 0$, the chosen move led to a shorter-than-expected tour, so we increase its probability; if $A_t < 0$, we decrease its probability.
+\end{itemize}
+
+% ============================================================================
+\section{System Architecture and Go--Python Bridge}
+% ============================================================================
+
+\subsection{Why Split Go and Python?}
+The existing MATSP project is written in \textbf{Go} (fast TSPLIB parsing, FCM clustering, 2-opt local search, and ACO solver), whereas modern deep learning relies on \textbf{Python + PyTorch} for automatic differentiation and GPU acceleration.
+
+\begin{callout}{Design Decision: Offline Cluster Export vs.\ Per-Step RPC}
+A single 300-city cluster takes 299 steps; a batch of 64 episodes takes $\sim 19{,}000$ steps per training iteration. Sending every step over HTTP or gRPC (even at 0.5\,ms per call) would waste seconds per iteration on network overhead. Instead, we run a \textbf{vectorized Python environment} during training and use \textbf{file-based data exchange} at cluster boundaries:
+\begin{enumerate}[nosep]
+  \item Go exports FCM clusters (\texttt{cmd/export}) to \texttt{rl/data/<inst>/run<R>/} (\texttt{meta.json} + raw float64 \texttt{cluster\_<k>.bin}).
+  \item Python trains on synthetic random clusters and evaluates on the exported real clusters, saving tours to \texttt{routes\_*.json}.
+  \item Go loads those routes via the \texttt{RoutePolicy} interface (\texttt{RLPolicy}) and verifies exact tour-length parity against Python.
+\end{enumerate}
+For live remote GPU inference later, a single gRPC call per cluster (\texttt{Route(Cluster) -> Tour}) can drop directly behind \texttt{RoutePolicy} without touching the rest of the Go solver.
+\end{callout}
+
+\subsection{Go-Side Refactoring (Steps 1--4 \& 12)}
+\begin{itemize}[nosep]
+  \item \textbf{Single-pass \texttt{SolveMATSP} (\texttt{algorithm/matspSolver.go}):} Legacy ACO+2-opt+reallocation was preserved as \texttt{solveMATSPWithACO}. The active \texttt{SolveMATSP} performs one clean pass over all agents using any pluggable \texttt{RoutePolicy}.
+  \item \textbf{Bugfix on \texttt{main} and \texttt{DRL}:} Removed a duplicated closing-edge addition in \texttt{routeLengthForRoute} (\texttt{algorithm/sharedCitiesOperations.go}).
+  \item \textbf{Nearest-Neighbor Baseline (\texttt{heuristics/nearestNeighbor.go}):} Implements \texttt{BestNearestNeighbor}, which tries every city as a start and keeps the shortest closed tour.
+  \item \textbf{Pluggable \texttt{RoutePolicy} (\texttt{algorithm/routePolicy.go}, \texttt{rlPolicy.go}, \texttt{acoPolicy.go}):} Common interface \texttt{Route(cities, dist) -> (route, length, err)} with automatic permutation validation (\texttt{validateRoute}). Implemented for \texttt{NearestNeighborPolicy}, \texttt{RLPolicy}, \texttt{ACOPolicy}, \texttt{TwoOptPolicy}, and \texttt{CachedPolicy}.
+  \item \textbf{Comparison CLI (\texttt{cmd/compare/main.go}):} Evaluates NN, RL, RL+2-opt, ACO (without shared-city reallocation), and ACO+2-opt on the exact same exported FCM clusters and checks Go--Python numerical parity.
+\end{itemize}
+
+% ============================================================================
+\section{Vectorized TSP Environment (\texttt{TSPEnv})}
+% ============================================================================
+
+Implemented in \texttt{rl/mtp\_rl/env.py}, \texttt{TSPEnv} runs $B$ episodes in lock-step on a cluster of size $n$ (typically $B=64$ random start cities during training, or all $B=n$ start cities during greedy evaluation).
+
+\subsection{K-Nearest Unvisited Candidate Slots and Action Masking}
+Real clusters range from $42$ to $364$ cities. A naive MLP that takes an $n \times n$ matrix or outputs $n$ logits cannot transfer across different cluster sizes. Instead, we restrict the action space at every step to the \textbf{$K = 10$ nearest unvisited cities} from the current city $c_t$:
+\begin{enumerate}[nosep]
+  \item At initialization, we pre-sort every city's neighbors by ascending distance into a table \texttt{neigh} of shape $(n, n-1)$.
+  \item At step $t$, \texttt{candidates()} filters out visited cities and takes the first $K$ unvisited neighbors, returning \texttt{cand} of shape $(B, K)$ and a boolean mask \texttt{valid} of shape $(B, K)$.
+  \item Near the end of a tour (when fewer than $K$ unvisited cities remain), unused slots have \texttt{valid[b, k] = False}.
+  \item \textbf{Action Masking:} Before applying Softmax in the Actor network, invalid slots are set to $-10^9$ (a large finite negative number rather than $-\infty$, which can produce \texttt{NaN} gradients during backpropagation). Thus invalid cities receive probability exactly $0$, guaranteeing every generated tour is a valid permutation.
+\end{enumerate}
+
+\noindent\textbf{Parity Verification:} Running slot $0$ (always picking the nearest unvisited candidate) from every start city in Python matched Go's \texttt{BestNearestNeighbor} to 9 significant digits on all 10 \texttt{d657} clusters (e.g., $6812.731774$).
+
+% ============================================================================
+\section{Scale-Invariant Feature Engineering (v1 $\to$ v2)}
+% ============================================================================
+
+Because TSPLIB instances have very different coordinate scales (e.g., distances of $\sim 10$ vs.\ $\sim 10{,}000$), feeding raw distances into a neural network would break generalization. We define a \textbf{cluster scale}:
+\begin{equation}
+  S \;=\; \frac{1}{n} \sum_{i=0}^{n-1} \min_{j \neq i} D_{i,j} \quad \text{(mean nearest-neighbor edge length of the cluster).}
+\end{equation}
+Every distance feature is divided by $S$, making all inputs dimensionless and invariant to cluster size or coordinate units.
+
+We implemented two feature versions in \texttt{rl/mtp\_rl/features.py}: \textbf{v1} (baseline minimal features) and \textbf{v2} (richer local-geometry and lookahead features). Table~\ref{tab:features} lists every feature.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Complete feature specification for Actor (per-candidate + global) and Critic.}
+\label{tab:features}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Group} & \textbf{Feature} & \textbf{Formula / Definition} & \textbf{Version} \\
+\midrule
+Candidate & \texttt{d\_cur} & $D_{c_t, j} / S$ (distance from current city) & v1, v2 \\
+Candidate & \texttt{d\_start} & $D_{c_0, j} / S$ (distance to start city; closing-edge awareness) & v1, v2 \\
+Candidate & \texttt{rank} & $k / (K - 1) \in [0, 1]$ (distance rank among $K$ candidates) & v1, v2 \\
+Candidate & \texttt{d\_next} & $\min_{u \notin \text{vis} \cup \{j\}} D_{j, u} / S$ (nearest other unvisited city from $j$) & v1, v2 \\
+Candidate & \texttt{d\_next3} & Mean distance from $j$ to its 3 nearest other unvisited cities & v2 only \\
+Candidate & \texttt{density} & $\min(|\{u \notin \text{vis}\cup\{j\} : D_{j,u} < 2S\}|, 20) / 20$ (local density) & v2 only \\
+Candidate & \texttt{gap} & \texttt{d\_cur}$(j) - \min_{m \in \text{valid}}$ \texttt{d\_cur}$(m)$ (regret vs.\ closest candidate) & v2 only \\
+Candidate & \texttt{d\_to\_best} & $D_{j, \text{cand}_0} / S$ (distance from $j$ to the closest candidate) & v2 only \\
+Candidate & \texttt{d\_pair\_mean} & Mean normalized distance from $j$ to all other valid candidates & v2 only \\
+\midrule
+Global & \texttt{remaining} & $(n - t) / n$ (fraction of cities still unvisited) & v1, v2 \\
+Global & \texttt{d\_cur\_start} & $D_{c_t, c_0} / S$ (current distance back to start) & v1, v2 \\
+Global & \texttt{length\_norm} & $\text{length\_so\_far} / (S \cdot n)$ (normalized partial tour length) & v1, v2 \\
+Global & \texttt{start\_min\_unv} & $\min_{u \notin \text{vis}} D_{c_0, u} / S$ (closest unvisited city to start) & v2 only \\
+\midrule
+Critic & Global + 3 stats & All global features + mean(\texttt{d\_cur}), min(\texttt{d\_cur}), mean(\texttt{d\_start}) & v1 (6), v2 (7) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Actor-Critic Neural Network Architecture}
+% ============================================================================
+
+Implemented in \texttt{rl/mtp\_rl/model.py}, \texttt{ActorCritic} uses two \textbf{separate} Multi-Layer Perceptrons (MLPs) with no shared trunk, keeping value and policy gradients cleanly decoupled:
+\begin{itemize}[nosep]
+  \item \textbf{Actor (Per-Candidate Scorer):} For each candidate slot $k \in \{0, \dots, K-1\}$, we concatenate its candidate features $\mathbf{x}_k \in \mathbb{R}^{C}$ with the global state vector $\mathbf{g} \in \mathbb{R}^{G}$ to form $\mathbf{z}_k \in \mathbb{R}^{C+G}$ ($7$ dims in v1, $13$ dims in v2). One shared 2-hidden-layer MLP maps each candidate independently to a scalar score (logit):
+  \begin{equation}
+    u_k = f_\theta(\mathbf{z}_k) = W_3 \tanh\!\big(W_2 \tanh(W_1 \mathbf{z}_k + b_1) + b_2\big) + b_3, \qquad \text{hidden width } H = 64.
+  \end{equation}
+  Applying the validity mask gives $\tilde{u}_k = u_k$ if valid else $-10^9$, and the action distribution is:
+  \begin{equation}
+    \pi_\theta(k \mid s_t) = \frac{\exp(\tilde{u}_k)}{\sum_{m=0}^{K-1} \exp(\tilde{u}_m)}.
+  \end{equation}
+  Because the exact same weights score every candidate, the Actor has only $\sim 5{,}100$ parameters (v2) and works unchanged for any cluster size $n$ and any $K$.
+  \item \textbf{Critic (State-Value Estimator):} A separate 2-hidden-layer MLP ($CR \to 64 \to 64 \to 1$, $\tanh$) maps the critic summary vector ($6$ dims in v1, $7$ dims in v2) to a scalar estimate $V_\phi(s_t)$ of the \emph{normalized} remaining return $R_t / (S \cdot n) \approx O(1)$.
+\end{itemize}
+
+% ============================================================================
+\section{Training Algorithms: Mathematics of A2C and PPO}
+% ============================================================================
+
+During random-cluster training (\texttt{--mode random}), every iteration generates a fresh synthetic cluster of size $n \sim \text{Uniform}[50, 350]$ (50\% uniform 2D points, 50\% Gaussian mixtures of 2--7 blobs) and rolls out $B = 64$ random starting cities. The real TSPLIB clusters are \textbf{never trained on}---they serve purely as held-out evaluation sets.
+
+\subsection{Advantage Actor-Critic (A2C)}
+In A2C (\texttt{a2c\_update} in \texttt{rl/mtp\_rl/train.py}), we compute exact Monte Carlo returns ($\gamma = 1.0$), normalized by cluster scale and size:
+\begin{equation}
+  \tilde{R}_t = \frac{1}{S \cdot n} \sum_{k=t}^{n-2} r_k, \qquad A_t = \text{stop\_grad}\big(\tilde{R}_t - V_\phi(s_t)\big), \qquad \hat{A}_t = \frac{A_t - \mu_A}{\sigma_A + 10^{-8}}.
+\end{equation}
+We perform one Adam gradient step per rollout minimizing the combined loss:
+\begin{equation}
+  \mathcal{L}_{\text{A2C}}(\theta, \phi) \;=\; \underbrace{-\,\mathbb{E}\!\left[\log \pi_\theta(a_t \mid s_t)\,\hat{A}_t\right]}_{\text{Policy Gradient}} \;+\; c_v \underbrace{\tfrac{1}{2}\,\mathbb{E}\!\left[(\tilde{R}_t - V_\phi(s_t))^2\right]}_{\text{Value MSE}} \;-\; c_e \underbrace{\mathbb{E}\!\left[\mathcal{H}(\pi_\theta(\cdot \mid s_t))\right]}_{\text{Entropy Bonus}},
+\end{equation}
+with $c_v = 0.5$, $c_e = 0.01$, and global gradient-norm clipping at $0.5$. The entropy bonus $\mathcal{H}(\pi) = -\sum_k \pi(k)\log \pi(k)$ encourages exploration and prevents premature collapse onto a single heuristic move.
+
+\subsection{Proximal Policy Optimization (PPO)}
+A2C uses each rollout batch only once and can suffer from noisy updates. \textbf{PPO} (\texttt{ppo\_update}) reuses each rollout for multiple epochs of minibatch updates while preventing destructive policy jumps via a clipped probability ratio.
+
+\paragraph{1. Generalized Advantage Estimation (GAE).}
+Given normalized rewards $\tilde{r}_t = r_t / (S \cdot n)$ and rollout value estimates $V_t = V_{\phi_{\text{old}}}(s_t)$ (with terminal $V_{n-1} = 0$), the temporal-difference error and GAE advantage are:
+\begin{equation}
+  \delta_t = \tilde{r}_t + \gamma V_{t+1} - V_t, \qquad A_t^{\text{GAE}} = \sum_{l=0}^{n-2-t} (\gamma \lambda)^l \delta_{t+l}, \qquad \tilde{R}_t = A_t^{\text{GAE}} + V_t.
+\end{equation}
+
+\paragraph{2. Clipped Surrogate Objective.}
+Let $r_t(\theta) = \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)} = \exp\big(\log \pi_\theta(a_t \mid s_t) - \log \pi_{\theta_{\text{old}}}(a_t \mid s_t)\big)$. Over shuffled minibatches (with per-minibatch normalized $\hat{A}_t$), PPO minimizes:
+\begin{align}
+  L^{\text{CLIP}}(\theta) &= \mathbb{E}_t\!\left[\min\!\Big(r_t(\theta)\hat{A}_t,\;\text{clip}\big(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\hat{A}_t\Big)\right], \\
+  \mathcal{L}_{\text{PPO}}(\theta, \phi) &= -L^{\text{CLIP}}(\theta) \;+\; c_v\,\text{Huber}\big(V_\phi(s_t),\, \tilde{R}_t\big) \;-\; c_e\,\mathcal{H}(\pi_\theta(\cdot \mid s_t)),
+\end{align}
+with $\epsilon = 0.2$, Huber (\texttt{smooth\_l1}) value loss, and diagnostics \texttt{approx\_kl} $= \mathbb{E}[(r_t - 1) - \log r_t]$ and \texttt{clip\_frac} $= \mathbb{P}(|r_t - 1| > \epsilon)$.
+
+\begin{callout}{Key Experimental Finding: Why $\lambda = 0.95$ Failed and $\lambda = 1.0$ Succeeded}
+Our first PPO run used the textbook default $\lambda = 0.95$ with 4 epochs $\times$ 4 minibatches (16 updates/rollout). On \texttt{d657} held-out eval, it stalled at $0.966$ and then \textbf{regressed to $1.022$} (worse than NN). Two causes were identified:
+\begin{enumerate}[nosep]
+  \item On 50--350 city tours, $\lambda = 0.95$ has an effective horizon of only $1/(1-0.95) = 20$ steps ($\lambda^{200} \approx 3.5 \times 10^{-5}$), so GAE heavily bootstrapped on our 7-feature Critic---which cannot observe the full unvisited city set---injecting strong bias toward myopic nearest-neighbor moves.
+  \item 16 updates/rollout collapsed policy entropy to $0.53$ by iteration 100 (vs.\ $2.12$ for A2C).
+\end{enumerate}
+Setting \textbf{$\lambda = 1.0$} (unbiased full-tour returns) with \textbf{3 epochs $\times$ 2 minibatches} and $\text{lr} = 1.5\times 10^{-4}$ solved both issues immediately: PPO v2 reached \textbf{0.924 by iteration 300} (6$\times$ faster than A2C v2's 1,900 iterations) and outperformed every earlier model.
+\end{callout}
+
+\subsection{Complete Hyperparameter Table}
+\begin{table}[H]
+\centering
+\small
+\caption{Hyperparameters for all trained models (CPU runs; code auto-selects CUDA when available).}
+\label{tab:hparams}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Parameter} & \textbf{A2C Single (v1)} & \textbf{A2C Random (v1)} & \textbf{A2C Random (v2)} & \textbf{PPO Random (v2)} \\
+\midrule
+Feature version ($C, G, CR$) & v1 (4, 3, 6) & v1 (4, 3, 6) & v2 (9, 4, 7) & v2 (9, 4, 7) \\
+Hidden size $H$ / Candidate $K$ & 64 / 10 & 64 / 10 & 64 / 10 & 64 / 10 \\
+Starts per rollout $B$ & 64 & 64 & 64 & 64 \\
+Iterations & 1,500 & 3,000 & 3,000 & 3,000 \\
+Optimizer / Learning rate & Adam / $3\times 10^{-4}$ & Adam / $3\times 10^{-4}$ & Adam / $3\times 10^{-4}$ & Adam / $1.5\times 10^{-4}$ \\
+Discount $\gamma$ / GAE $\lambda$ & 1.0 / --- & 1.0 / --- & 1.0 / --- & 1.0 / 1.0 \\
+PPO epochs / Minibatches / $\epsilon$ & --- & --- & --- & 3 / 2 / 0.2 \\
+Value coef $c_v$ / Entropy $c_e$ & 0.5 / 0.01 & 0.5 / 0.01 & 0.5 / 0.01 & 0.5 / 0.01 \\
+Max grad norm & 0.5 & 0.5 & 0.5 & 0.5 \\
+Wall-clock time (CPU) & 4.1 min & 25.3 min & 41.9 min & 46.3 min \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Experimental Results and Analysis}
+% ============================================================================
+
+All benchmarks use \textbf{3 exported FCM runs} ($M=10$ clusters) per TSPLIB instance (\texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, \texttt{pcb3038}). For each cluster, RL evaluation takes the best of greedy decoding from every start city and 256 sampled rollouts, and sums over the 10 clusters. ACO uses the repository's standard parameters ($\alpha=1, \beta=3, \phi=0.07, \rho=0.06, q_0=0.6, 30$ ants, $100$ iterations, $\tau_0=0.1$) with shared-city reallocation disabled.
+
+\subsection{Learning Curves}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\linewidth]{../results/DRL_Comparisons/learning_curves_v1_vs_v2_vs_ppo.png}
+  \caption{Held-out evaluation on \texttt{d657/run1} (10 unseen clusters) during random-cluster training. Richer v2 features lower the plateau by $\sim 1.5$ percentage points, and PPO v2 ($\lambda=1.0$) reaches the plateau roughly $6\times$ faster than A2C v2.}
+  \label{fig:overlay}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\linewidth]{../results/DRL_PPO_MLP_v2/ppo_v2_random_training_curves.png}
+  \caption{PPO v2 training diagnostics: performance ratio vs.\ NN, entropy and critic Huber loss, and PPO KL/clip stability (\texttt{approx\_kl} $< 5\times 10^{-4}$, smooth convergence).}
+  \label{fig:ppo_diag}
+\end{figure}
+
+\subsection{Cross-Instance Benchmark Comparison}
+Table~\ref{tab:main_results} summarizes the mean tour-length ratio relative to \texttt{NN-best} (1.000) across the 3 FCM runs per instance, and Table~\ref{tab:run1_raw} gives the exact tour lengths on \texttt{run1}.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Mean total tour length divided by \texttt{NN-best} across 3 FCM runs per instance (lower is better).}
+\label{tab:main_results}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Instance} & \textbf{Cluster Sizes} & \textbf{ACO (100 it)} & \textbf{A2C v1} & \textbf{A2C v2} & \textbf{PPO v2} & \textbf{ACO + 2-opt} \\
+\midrule
+\texttt{d657}    & 42--95   & 0.985 & 0.921 & 0.907 & \textbf{0.903} & 0.910 \\
+\texttt{pr1002}  & 49--134  & 1.002 & 0.926 & 0.911 & \textbf{0.906} & 0.904 \\
+\texttt{rl1889}  & 149--214 & 1.017 & 0.930 & 0.913 & \textbf{0.910} & 0.906 \\
+\texttt{pcb3038} & 234--364 & 1.020 & 0.908 & 0.889 & \textbf{0.885} & 0.884 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Exact total MATSP tour lengths on \texttt{run1} (sum of 10 cluster tours; Go--Python parity verified).}
+\label{tab:run1_raw}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Instance (run1)} & \textbf{NN-best} & \textbf{ACO (100 it)} & \textbf{A2C v1} & \textbf{A2C v2} & \textbf{PPO v2} & \textbf{ACO + 2-opt} \\
+\midrule
+\texttt{d657}    &  59,000 &  59,526 &  54,637 &  53,810 &  \textbf{53,708} &  53,816 \\
+\texttt{pr1002}  & 318,865 & 314,491 & 294,043 & 288,908 & \textbf{288,698} & 287,693 \\
+\texttt{rl1889}  & 396,219 & 404,963 & 368,310 & 361,775 & \textbf{359,895} & 359,099 \\
+\texttt{pcb3038} & 169,723 & 174,132 & 155,183 & 151,704 & \textbf{150,609} & 151,600 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{../results/DRL_Comparisons/instance_comparison_bars.png}
+  \caption{Cross-instance tour-length comparison normalized by NN-best (mean over 3 FCM runs).}
+  \label{fig:bars}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{../results/DRL_Comparisons/sample_cluster_tour_d657_ppo_v2.png}
+  \caption{Visual tour comparison on \texttt{d657/run1} Cluster 0: PPO v2 avoids long return jumps and several crossings made by Nearest-Neighbor.}
+  \label{fig:tour}
+\end{figure}
+
+\subsection{Key Takeaways and Honest Caveats}
+\begin{itemize}[nosep]
+  \item \textbf{Monotonic progress:} Every engineering step produced consistent gains across all 4 instances: NN ($1.000$) $\to$ A2C v1 ($0.908$--$0.930$) $\to$ A2C v2 ($0.889$--$0.913$) $\to$ PPO v2 ($0.885$--$0.910$).
+  \item \textbf{Strong zero-shot generalization:} Trained only on synthetic random clusters of size 50--350, PPO v2 achieved its \emph{best} relative score (\textbf{0.885}, or \textbf{11.5\% shorter} than NN-best) on \texttt{pcb3038} (clusters up to 364 cities).
+  \item \textbf{Competitive with ACO+2-opt without local search:} Pure PPO v2 beats 100-iteration ACO by 8\%--13\%, beats ACO+2-opt on \texttt{d657} (0.903 vs.\ 0.910), and is within 0.1\%--0.4\% of ACO+2-opt on the other three instances---while running in milliseconds per cluster at inference time vs.\ 5--90\,s for ACO.
+  \item \textbf{Caveats:} (1) 100-iteration ACO is a modest budget; longer ACO (500--1,000 iterations) would be stronger. (2) FCM occasionally converged to identical clusterings across runs, making the reported run-to-run standard deviations optimistic. (3) Shared-city reallocation is not yet active in this phase.
+\end{itemize}
+
+% ============================================================================
+\section{Repository Organization, Reproducibility, and Next Steps}
+% ============================================================================
+
+\subsection{Organized Folder Layout}
+\begin{itemize}[nosep]
+  \item \textbf{Go source:} \texttt{cmd/export/} (cluster exporter), \texttt{cmd/compare/} (NN/RL/ACO/2-opt benchmark), \texttt{algorithm/routePolicy.go}, \texttt{rlPolicy.go}, \texttt{acoPolicy.go}, \texttt{matspSolver.go}, \texttt{heuristics/nearestNeighbor.go}.
+  \item \textbf{Python DRL package (\texttt{rl/mtp\_rl/}):} \texttt{data.py}, \texttt{env.py}, \texttt{baselines.py}, \texttt{features.py}, \texttt{model.py}, \texttt{train.py}, \texttt{evaluate.py}, \texttt{plot.py}, with 21 unit tests in \texttt{rl/tests/}.
+  \item \textbf{Organized DRL results (\texttt{results/}):}
+  \begin{itemize}[nosep]
+    \item \texttt{results/DRL\_Baseline\_NN/} --- Go Nearest-Neighbor baseline CSVs.
+    \item \texttt{results/DRL\_A2C\_MLP\_v1/} --- Single-cluster overfit \& v1 training plots + CSV logs.
+    \item \texttt{results/DRL\_A2C\_MLP\_v2/} --- v2 richer-features A2C training plot + CSV log.
+    \item \texttt{results/DRL\_PPO\_MLP\_v2/} --- PPO v2 training/KL/clip plots + CSV log + eval table.
+    \item \texttt{results/DRL\_Comparisons/} --- Overlay curves, cross-instance bar chart, 2D tour plot, JSON summary.
+    \item Existing 14 legacy ACO experiment folders in \texttt{results/} remain untouched.
+  \end{itemize}
+\end{itemize}
+
+\subsection{Reproducing the Pipeline}
+\begin{lstlisting}[language=bash]
+# 1. Export FCM clusters from Go (3 runs per instance)
+go run ./cmd/export -runs 3
+
+# 2. Run Python unit tests (inside rl/.venv)
+cd rl && . .venv/bin/activate && pytest -q
+
+# 3. Train PPO v2 on random clusters (uses CUDA automatically on GPU PC)
+python -m mtp_rl.train --algo ppo --mode random --version 2 \
+    --gae-lambda 1.0 --ppo-epochs 3 --minibatches 2 --lr 1.5e-4 \
+    --iters 3000 --out checkpoints/ppo_v2
+
+# 4. Evaluate across all exported runs & generate plots
+python -m mtp_rl.evaluate --model checkpoints/ppo_v2/model.pt \
+    --version 2 --samples 256 --save routes_ppo_mlp_v2.json
+python -m mtp_rl.plot
+
+# 5. Run Go end-to-end comparison & parity check
+cd .. && go run ./cmd/compare -routes routes_ppo_mlp_v2.json
+\end{lstlisting}
+
+\subsection{Roadmap for Subsequent Phases}
+\begin{enumerate}[nosep]
+  \item \textbf{Attention / Pointer-Network Encoder on GPU:} Replace the local MLP scorer with a Transformer encoder + pointer decoder (Attention Model / POMO style) to capture global cluster geometry.
+  \item \textbf{Live gRPC Serving Bridge:} Expose the GPU-hosted PyTorch policy behind a gRPC \texttt{Route(Cluster) -> Tour} service implementing Go's \texttt{RoutePolicy}.
+  \item \textbf{Shared-City Allocation with DRL:} Reintroduce inter-cluster shared-city reallocation using the fast DRL router (and optional 2-opt polishing) to optimize the full MATSP objective.
+\end{enumerate}
+
+\end{document}

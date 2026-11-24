@@ -1,3 +1,4 @@
 numpy>=1.26
 pytest>=8
+matplotlib>=3.8
 torch  # CPU build locally: pip install torch --index-url https://download.pytorch.org/whl/cpu ; on the GPU PC use the CUDA build from pytorch.org
