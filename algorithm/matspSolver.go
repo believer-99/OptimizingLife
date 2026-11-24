@@ -29,7 +29,7 @@ func CreateSubDistanceMatrix(cityMap map[int]int, ag *agent.Agent, originalTSP *
 // It is intentionally NOT called any more (RL phase); kept for later reuse.
 // Original doc: SolveMATSP takes the original TSP problem, the agents, and their city maps.
 // It solves the TSP for each agent individually based on their allocated cities.
-func solveMATSPWithACO(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int) (bestRoutes [][]int, bestRouteLength float64) {
+func solveMATSPWithACO(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int) (bestRoutes [][]int, bestRouteLength float64) {
 	problemBestRoutes := make([][]int, len(agents))
 	problemBestRouteLength := 0.0
 	iterationLengths := make([]float64, params.NumIterations)
@@ -46,7 +46,7 @@ func solveMATSPWithACO(originalTSP *problem.MATSP, agents []*agent.Agent, cityMa
 			cityMaps[k] = cityMap
 			numCities := ag.NumCitiesAllocated
 			if numIteration == 0 {
-				agents[k].PheromoneMatrixPointer = agent.NewPheromone(originalTSP.NumCities, tau0)
+				agents[k].PheromoneMatrixPointer = agent.NewPheromone(originalTSP.NumCities, agents[k].Tau0)
 			} // else Implicit Transfer of pheromone matrix from previous iteration since we are using the same pointer
 
 			if numCities <= 1 {
@@ -113,7 +113,7 @@ func closedRouteLength(route []int, dist [][]float64) float64 {
 // SolveMATSP (RL phase, single pass): every agent routes only its own cluster.
 // No ACO, no 2-opt/k-opt, no shared-city reallocation, no iteration loop.
 // For now each cluster is routed by the given RoutePolicy (e.g. nearest-neighbor baseline, later RL); it will be replaced by a RoutePolicy.
-func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, tau0 float64, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int, policy RoutePolicy) (bestRoutes [][]int, bestRouteLength float64) {
+func SolveMATSP(originalTSP *problem.MATSP, agents []*agent.Agent, cityMaps []map[int]int, params *config.ACSParams, sharedCities map[int][]int, CityAgentMap map[int]*agent.Agent, distIndex *DistanceIndex, runID int, policy RoutePolicy) (bestRoutes [][]int, bestRouteLength float64) {
 	bestRoutes = make([][]int, len(agents))
 	for k, ag := range agents {
 		route, length, err := policy.Route(ag.AllocatedCities, originalTSP.Distance)

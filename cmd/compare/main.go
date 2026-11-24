@@ -30,7 +30,7 @@ type row struct {
 }
 
 func total(m *problem.MATSP, ag []*agent.Agent, p algorithm.RoutePolicy) float64 {
-	_, l := algorithm.SolveMATSP(m, ag, nil, nil, 0, nil, nil, nil, 0, p)
+	_, l := algorithm.SolveMATSP(m, ag, nil, nil, nil, nil, nil, 0, p)
 	return l
 }
 
@@ -75,7 +75,7 @@ func main() {
 			m := problem.NewMATSP(dist, ewt, name, n, len(run.Clusters))
 			var ag []*agent.Agent
 			for k, c := range run.Clusters {
-				ag = append(ag, agent.NewAgent(k, len(c), c, nil))
+				ag = append(ag, agent.NewAgent(k, len(c), c, 0, nil))
 			}
 			r.nn = total(m, ag, algorithm.NearestNeighborPolicy{})
 			rl, err := algorithm.LoadRLPolicy(filepath.Join(d, *routes))
