@@ -9,3 +9,4 @@ __pycache__/
 .pytest_cache/
 /rl/checkpoints/
 /rl/*.log
+/rl/*.err
