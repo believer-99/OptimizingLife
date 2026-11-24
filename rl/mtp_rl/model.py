@@ -5,7 +5,7 @@ import torch
 from torch import nn
 from torch.distributions import Categorical
 
-from .features import CAND_FEATS, CRITIC_FEATS, GLOBAL_FEATS
+from .features import dims
 
 NEG = -1e9  # finite on purpose: -inf can give NaN gradients
 
@@ -15,10 +15,12 @@ def mlp(i, h, o):
 
 
 class ActorCritic(nn.Module):
-    def __init__(self, hidden: int = 64):
+    def __init__(self, hidden: int = 64, version: int = 1):
         super().__init__()
-        self.actor = mlp(CAND_FEATS + GLOBAL_FEATS, hidden, 1)
-        self.critic = mlp(CRITIC_FEATS, hidden, 1)
+        c, g, cr = dims(version)
+        self.version = version
+        self.actor = mlp(c + g, hidden, 1)
+        self.critic = mlp(cr, hidden, 1)
 
     def logits(self, cand_f, glob_f, valid):
         """cand_f (B,K,C), glob_f (B,G), valid (B,K) bool -> masked logits (B,K)."""

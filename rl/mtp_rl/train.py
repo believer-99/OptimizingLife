@@ -30,6 +30,7 @@ class Config:
     iters: int = 2000
     eval_every: int = 100
     seed: int = 0
+    version: int = 1         # feature set
 
 
 def to_t(x, device):
@@ -42,7 +43,7 @@ def rollout(env: TSPEnv, scale: float, model: ActorCritic, starts, device, greed
     cfs, gfs, vfs, valids, acts, rews = [], [], [], [], [], []
     with torch.no_grad():
         while not env.done:
-            cf, gf, vf, cand, valid = build_features(env, scale)
+            cf, gf, vf, cand, valid = build_features(env, scale, model.version)
             cf_t, gf_t, valid_t = to_t(cf, device), to_t(gf, device), to_t(valid, device)
             logits = model.logits(cf_t, gf_t, valid_t)
             a = logits.argmax(1) if greedy else torch.distributions.Categorical(logits=logits).sample()
@@ -118,7 +119,7 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
-    model = ActorCritic(cfg.hidden).to(device)
+    model = ActorCritic(cfg.hidden, cfg.version).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
     writer = None
     if out_dir:
@@ -158,8 +159,9 @@ def main():
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--out", default="checkpoints/run")
+    ap.add_argument("--version", type=int, default=2, help="feature set")
     a = ap.parse_args()
-    cfg = Config(iters=a.iters, batch=a.batch, lr=a.lr)
+    cfg = Config(iters=a.iters, batch=a.batch, lr=a.lr, version=a.version)
     real = load_instance(a.data)
     if a.mode == "single":
         c = real[a.cluster]

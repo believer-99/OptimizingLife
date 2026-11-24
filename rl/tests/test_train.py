@@ -20,9 +20,11 @@ def test_random_cluster_shapes():
 def test_a2c_learns_on_small_cluster():
     rng = np.random.default_rng(0)
     c = random_cluster(rng, 25, 25)
-    cfg = Config(hidden=32, batch=32, lr=2e-3, iters=250, eval_every=250, k=8)
+    cfg = Config(hidden=32, batch=32, lr=2e-3, iters=250, eval_every=250, k=8, version=2)
     dev = torch.device("cpu")
-    before = evaluate(ActorCritic(32), c, cfg, dev)
+    torch.manual_seed(0)
+    before = evaluate(ActorCritic(32, cfg.version), c, cfg, dev)
     model = train(cfg, lambda r: c, [c], log=lambda *_: None)
     after = evaluate(model, c, cfg, dev)
-    assert after["greedy_mean"] < 0.9 * before["greedy_mean"]
+    assert after["greedy_mean"] < before["greedy_mean"]
+    assert after["greedy_mean"] <= 1.02 * after["nn_mean"]
