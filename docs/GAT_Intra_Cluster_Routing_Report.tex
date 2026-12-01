@@ -1,0 +1,470 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.88in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{tcolorbox}
+\usepackage{enumitem}
+
+\definecolor{primary}{RGB}{24, 68, 128}
+\definecolor{accent}{RGB}{45, 115, 185}
+\definecolor{codebg}{RGB}{246, 248, 250}
+\definecolor{notebox}{RGB}{238, 245, 255}
+\definecolor{warnbox}{RGB}{255, 248, 235}
+\definecolor{warnframe}{RGB}{204, 132, 0}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=primary,
+  urlcolor=accent,
+  citecolor=primary,
+  pdftitle={Graph Attention Networks (GATv2) for Intra-Cluster MATSP Routing},
+  pdfauthor={MTP Project Report}
+}
+
+\lstset{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\small,
+  frame=single,
+  rulecolor=\color{black!15},
+  breaklines=true,
+  columns=fullflexible
+}
+
+\newtcolorbox{callout}[1]{
+  colback=notebox,
+  colframe=accent,
+  title=\textbf{#1},
+  fonttitle=\small,
+  boxrule=0.6pt,
+  arc=3pt
+}
+
+\newtcolorbox{insightbox}[1]{
+  colback=warnbox,
+  colframe=warnframe,
+  title=\textbf{#1},
+  fonttitle=\small,
+  boxrule=0.6pt,
+  arc=3pt
+}
+
+\title{\vspace{-1cm}\textbf{\Large Graph Attention Networks (GATv2) with PPO for Intra-Cluster Routing in MATSP}\\[0.35em]
+\large Complete Beginner-to-Implementation Technical Report: From Attention \& Transformers to Sparse GATv2, PPO Workflow, and Experimental Analysis}
+\author{MTP Project --- Branch \texttt{GAT} (Go + Pure-PyTorch Sparse GNN Pipeline)}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+This report documents the conceptual foundations, mathematical formulation, modular pure-PyTorch implementation, and initial CPU experimental evaluation of a \textbf{Graph Attention Network v2 (GATv2)} Actor-Critic architecture for \emph{intra-cluster routing} in the Multi-Agent Traveling Salesperson Problem (MATSP), built within the same fixed-cluster PPO/A2C reinforcement learning framework developed on branch \texttt{DRL} (no city reallocation or cluster modification). Designed so that a reader with no prior background in Transformers or Graph Neural Networks can follow every detail end-to-end, the document walks progressively from \textbf{Attention} and \textbf{Transformers} to \textbf{Graph Message Passing}, \textbf{GAT vs.\ GATv2}, our \textbf{scale-invariant sparse $k$-NN cluster graph builder}, the \textbf{encoder--decoder Actor-Critic}, and the \textbf{PPO training and evaluation workflow}. On a 2,000-iteration CPU run ($519{,}809$ parameters, $101$\,min), the zero-shot GATv2 policy beats Nearest-Neighbor best-start across all four unseen TSPLIB benchmarks (\texttt{d657}: $0.963$, \texttt{pcb3038}: $0.965$, \texttt{pr1002}: $0.982$, \texttt{rl1889}: $0.998$) and outperforms 100-iteration ACO on every instance. We also present a transparent diagnostic analysis of why the larger GATv2 trails the compact 5.4k-parameter MLP at 2,000 iterations (high policy entropy under constant entropy regularization and logit clipping) and lay out concrete GPU tuning levers and the scalability path toward learned \textbf{city reallocation}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ============================================================================
+\section{Introduction: Why Move from an MLP to a GAT?}
+% ============================================================================
+
+\subsection{Recap of the Fixed-Cluster MATSP Setup}
+In our MATSP pipeline, an instance of $N$ cities (\texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, \texttt{pcb3038}) is first partitioned into $M=10$ geographic clusters $C_0, \dots, C_{M-1}$ using Fuzzy C-Means (FCM) in Go (\texttt{cmd/export}). Each cluster $C$ contains $n = |C|$ cities (typically $42$--$364$ cities) and is solved independently as a closed-tour TSP:
+\begin{equation}
+  L(\pi) \;=\; \sum_{t=0}^{n-2} D_{\pi_t, \pi_{t+1}} \;+\; D_{\pi_{n-1}, \pi_0}.
+\end{equation}
+In branch \texttt{DRL}, we formulated tour construction as an episodic Markov Decision Process (MDP) in \texttt{rl/mtp\_rl/env.py}: at step $t$, the agent stands at current city $c_t$ (having started at $c_0$), observes the $K=10$ nearest unvisited candidate cities, picks one slot $a_t \in \{0,\dots,K-1\}$, and receives reward $r_t = -D_{c_t, c_{t+1}}$ (plus $-D_{c_{n-1}, c_0}$ on the final step).
+
+\subsection{The Structural Blind Spot of the Shared MLP}
+In \texttt{rl/mtp\_rl/model.py}, the MLP Actor-Critic scores each candidate $c$ \emph{independently} using only hand-crafted scalar features (e.g., distance from current city, distance to start, distance to 3 nearest unvisited cities, regret gap):
+\begin{equation}
+  \text{logit}(c) \;=\; \operatorname{MLP}\bigl([\text{cand\_f}_c,\; \text{glob\_f}]\bigr).
+\end{equation}
+While remarkably effective for intra-cluster routing ($0.885$--$0.910$ of NN-best with PPO v2), this MLP has two fundamental limitations:
+\begin{enumerate}[nosep]
+  \item \textbf{Myopic geometry:} The MLP never sees the full cluster graph. It cannot tell whether visiting candidate $c$ creates a stranded ``island'' of cities two hops away, cuts across a narrow bridge, or leaves a concave boundary that will be expensive to close later.
+  \item \textbf{No structural backbone for city reallocation:} The next phase of this MTP project addresses \emph{dynamic city reallocation across clusters}. Reallocating boundary cities between agents requires reasoning over arbitrary, variable-degree graphs (city-to-city neighborhoods and city-to-cluster assignments), which a fixed-width candidate MLP cannot represent natively.
+\end{enumerate}
+
+Switching the policy backbone from an MLP to a \textbf{sparse Graph Attention Network (GATv2)} inside the exact same PPO/A2C framework addresses both issues simultaneously: it gives every city a multi-hop topological embedding of its cluster today, and provides a reusable sparse message-passing backbone for multi-cluster city reallocation tomorrow.
+
+% ============================================================================
+\section{Beginner's Foundations: Attention and Transformers}
+% ============================================================================
+
+Before introducing Graph Attention Networks, we build the exact intuition behind \textbf{Attention} and \textbf{Transformers} from first principles.
+
+\subsection{What is Attention? (The Soft Dictionary Analogy)}
+Imagine a standard Python dictionary: you look up an exact \emph{key} and get back its \emph{value}. \textbf{Attention} is a \emph{differentiable, soft dictionary lookup}:
+\begin{itemize}[nosep]
+  \item \textbf{Query ($q$):} ``What am I looking for right now?'' (e.g., the agent's current routing state).
+  \item \textbf{Keys ($k_1, \dots, k_m$):} ``What does each available item advertise about itself?'' (e.g., each neighboring city).
+  \item \textbf{Values ($v_1, \dots, v_m$):} ``What information should I retrieve from each item if I attend to it?''
+\end{itemize}
+Instead of picking only one entry, attention compares the query $q$ against every key $k_j$ to produce a \emph{compatibility score} $e_j$, converts those scores into probabilities $\alpha_j \in (0,1)$ via \textbf{softmax} ($\sum_j \alpha_j = 1$), and returns the weighted average of the values:
+\begin{equation}
+  \alpha_j \;=\; \frac{\exp(e_j)}{\sum_{\ell=1}^{m} \exp(e_\ell)}, \qquad \text{output} \;=\; \sum_{j=1}^{m} \alpha_j v_j.
+\end{equation}
+
+\subsection{Scaled Dot-Product Attention}
+In the Transformer paper (\emph{Vaswani et al., 2017}), queries, keys, and values are produced by multiplying input vectors $X \in \mathbb{R}^{N \times d}$ by learned weight matrices $W_Q, W_K, W_V \in \mathbb{R}^{d \times d_k}$:
+\begin{equation}
+  Q = X W_Q, \qquad K = X W_K, \qquad V = X W_V,
+\end{equation}
+and attention over all $N$ tokens is computed in one matrix operation:
+\begin{equation}
+  \operatorname{Attention}(Q, K, V) \;=\; \operatorname{softmax}\!\left(\frac{Q K^\top}{\sqrt{d_k}}\right) V.
+\end{equation}
+\begin{callout}{Why divide by $\sqrt{d_k}$?}
+If $q$ and $k$ have $d_k$ components with unit variance, their dot product $q \cdot k = \sum_{r=1}^{d_k} q_r k_r$ has variance $d_k$. For large $d_k$ (e.g., $128$), raw dot products become very large, pushing $\operatorname{softmax}$ into flat saturation regions where gradients vanish. Dividing by $\sqrt{d_k}$ keeps the score variance near $1$ regardless of hidden dimension.
+\end{callout}
+
+\subsection{Multi-Head Attention}
+A single attention head can focus on only one notion of relevance at a time. \textbf{Multi-Head Attention} splits the $d$-dimensional representation into $H$ parallel subspaces (heads) of dimension $d_h = d / H$ (in our GATv2, $d = 128$, $H = 4$, $d_h = 32$). Each head $h \in \{1, \dots, H\}$ learns its own projections and attention weights:
+\begin{itemize}[nosep]
+  \item Head 1 might attend to the \emph{closest} neighbor along the cluster perimeter.
+  \item Head 2 might attend to \emph{dense sub-cluster centers}.
+  \item Head 3 might attend to \emph{isolated outlier cities} or bridge nodes.
+  \item Head 4 might track \emph{directional flow} ($\Delta x, \Delta y$).
+\end{itemize}
+The $H$ head outputs are concatenated back to dimension $d$ and mixed by a linear projection $W_O$.
+
+\subsection{The Transformer Block: Residuals, LayerNorm, and FFN}
+Stacking raw attention layers directly makes deep networks hard to train due to vanishing/exploding gradients and representation collapse. A standard Transformer layer wraps attention with three stabilizing components:
+\begin{enumerate}[nosep]
+  \item \textbf{Residual (Skip) Connection ($h + \operatorname{Sublayer}(h)$):} Gives gradients a direct highway backward through all layers and lets each layer learn a \emph{refinement} rather than rebuilding features from scratch.
+  \item \textbf{Layer Normalization ($\operatorname{LayerNorm}$):} Normalizes each node's $d$-dimensional vector to zero mean and unit variance independently of batch/cluster size---critical when cluster sizes vary from $n=50$ to $n=364$.
+  \item \textbf{Position-wise Feed-Forward Network (FFN):} A two-layer MLP ($\text{Linear}(d \to 2d) \to \text{GELU} \to \text{Linear}(2d \to d)$) applied independently to every node after attention, adding nonlinear capacity.
+\end{enumerate}
+
+% ============================================================================
+\section{Graph Neural Networks, GAT, and GATv2}
+% ============================================================================
+
+\subsection{From Sequences (Transformers) to Graphs (GNNs)}
+A standard Transformer applies \emph{dense} all-to-all attention: every token attends to every other token ($O(N^2)$ pairs). On a 300-city TSP cluster, two cities on opposite sides of the map rarely need direct attention in layer 1, and dense attention dilutes softmax weights as $N$ grows.
+
+A \textbf{Graph} $\mathcal{G} = (\mathcal{V}, \mathcal{E})$ restricts interactions to a sparse set of edges $\mathcal{E}$:
+\begin{itemize}[nosep]
+  \item \textbf{Nodes ($\mathcal{V}$):} The $N$ cities in the cluster, each with an initial feature vector $x_i \in \mathbb{R}^{F_v}$.
+  \item \textbf{Edges ($\mathcal{E}$):} Directed pairs $(j \to i)$ connecting neighbor $j$ to target city $i$, stored compactly as a sparse integer tensor \texttt{edge\_index} of shape $(2, E)$, plus optional edge features $e_{ji} \in \mathbb{R}^{F_e}$ (distance, $\Delta x, \Delta y$, neighbor rank).
+\end{itemize}
+
+\subsection{The Message-Passing Paradigm}
+Every Graph Neural Network layer updates each node $i$'s embedding $h_i^{(\ell)}$ by aggregating ``messages'' sent from its incoming neighborhood $\mathcal{N}(i) = \{j : (j \to i) \in \mathcal{E}\}$:
+\begin{equation}
+  h_i^{(\ell+1)} \;=\; \operatorname{Update}\!\left(h_i^{(\ell)},\; \bigoplus_{j \in \mathcal{N}(i)} \operatorname{Message}\bigl(h_j^{(\ell)},\, h_i^{(\ell)},\, e_{ji}\bigr)\right).
+\end{equation}
+Stacking $L$ layers gives every city an \textbf{$L$-hop receptive field}:
+\begin{itemize}[nosep]
+  \item \textbf{Layer 1:} City $i$ learns about its immediate $k_{\text{graph}}$ nearest neighbors.
+  \item \textbf{Layer 2:} City $i$ receives summaries of its neighbors' neighborhoods (local sub-clusters and corners).
+  \item \textbf{Layer 3:} City $i$ aggregates 3-hop topology across a wide region of the cluster.
+\end{itemize}
+
+\subsection{Original GAT (2018) vs.\ GATv2 (2022)}
+A \textbf{Graph Attention Network (GAT)} (\emph{Veli\v{c}kovi\'{c} et al., 2018}) replaces uniform neighbor averaging with learned attention weights $\alpha_{ji}$ over each node's neighborhood $\mathcal{N}(i)$. In the original GAT, the attention score for edge $j \to i$ was computed as:
+\begin{equation}
+  e^{\text{GAT}}_{ji} \;=\; \operatorname{LeakyReLU}\!\bigl(a_s^\top W h_j + a_t^\top W h_i\bigr).
+\end{equation}
+\begin{insightbox}{Why Original GAT Has ``Static Attention'' --- and How GATv2 Fixes It}
+In original GAT, $W$ and $a$ are applied \emph{consecutively} with no nonlinearity between them. Because $\operatorname{LeakyReLU}$ is monotonic, the ranking of neighbors $j \in \mathcal{N}(i)$ depends \emph{only} on $a_s^\top W h_j$---the target node $i$'s own vector $h_i$ only adds a constant shift that cancels out in $\operatorname{softmax}$! Thus every node ranks its neighbors in the same global order (``static attention'').
+
+\textbf{GATv2} (\emph{Brody et al., ICLR 2022}) fixes this with a tiny algebraic change---applying the nonlinearity \emph{before} the attention vector $a^\top$---and we naturally include edge features $e_{ji}$ inside the nonlinearity:
+\begin{equation}
+  e^{\text{GATv2}}_{ji} \;=\; a^\top \operatorname{LeakyReLU}\!\bigl(W_s h_j + W_t h_i + W_e e_{ji}\bigr).
+\end{equation}
+Now $h_i$, $h_j$, and the geometric edge vector $e_{ji}$ interact \emph{nonlinearly} before scoring, giving every city \textbf{dynamic, distance-aware attention} over its neighbors.
+\end{insightbox}
+
+% ============================================================================
+\section{System Architecture and Sparse Graph Construction}
+% ============================================================================
+
+\subsection{End-to-End Pipeline (Zero City Reallocation)}
+Our GAT branch (\texttt{GAT}, branched from \texttt{DRL}) preserves the exact Go--Python interface, environment, and reward structure so MLP and GAT policies are benchmarked on identical FCM clusters:
+
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Stage} & \textbf{Module} & \textbf{Input $\to$ Output} & \textbf{Frequency} \\
+\midrule
+1. Export & \texttt{cmd/export} (Go) & TSPLIB $\to$ FCM clusters (\texttt{meta.json} + \texttt{.bin}) & Once per dataset \\
+2. Graph Build & \texttt{rl/mtp\_rl/graph.py} & \texttt{Cluster} $\to$ sparse \texttt{ClusterGraph} & Once per cluster \\
+3. GAT Encode & \texttt{rl/mtp\_rl/gat.py} & \texttt{ClusterGraph} $\to$ node embeddings $H \in \mathbb{R}^{n \times d}$ & Once per cluster / MB \\
+4. Step Decode & \texttt{rl/mtp\_rl/gat.py} & $(H, c_t, c_0, \text{vis}_t, \text{cand}_t, \text{v2 feats}) \to \pi_\theta, V_\phi$ & Every tour step $t$ \\
+5. PPO Update & \texttt{rl/mtp\_rl/train.py} & Rollout buffer $\to$ GAE + clipped surrogate update & Every iteration \\
+6. Eval / Go & \texttt{evaluate.py} $\to$ \texttt{RLPolicy} & Checkpoint $\to$ \texttt{routes\_gat.json} $\to$ Go verifier & After training \\
+\bottomrule
+\end{tabular}%
+}
+\end{center}
+
+\subsection{Why Pure-PyTorch Sparse \texttt{(edge\_index, edge\_attr)}?}
+Rather than hard-coding fixed-shape $(N, k_{\text{graph}}, d)$ dense tensors or adding heavy external GNN libraries (\texttt{torch\_geometric} / CUDA extension wheels), we implemented our GATv2 backbone in \textbf{pure PyTorch} using standard sparse edge lists \texttt{edge\_index (2, E)} and native \texttt{scatter\_reduce\_} / \texttt{index\_add\_}:
+\begin{itemize}[nosep]
+  \item \textbf{Zero dependency friction:} Runs identically on local CPU (\texttt{torch 2.15+cpu}) and remote CUDA GPUs with zero wheel-matching issues.
+  \item \textbf{Future-proof for city reallocation:} Arbitrary variable-degree graphs, inter-cluster boundary graphs, and bipartite city$\leftrightarrow$cluster graphs plug straight into the same \texttt{GATv2Layer} without changing a single line of message-passing code.
+\end{itemize}
+
+\subsection{Scale-Invariant Node and Edge Features (\texttt{graph.py})}
+Let $s = \texttt{cluster\_scale}(C)$ be the mean nearest-neighbor edge length in cluster $C$, and let $\tilde{p}_i = p_i - \bar{p}$ be coordinates centered at the cluster centroid. Dividing all lengths by $s$ makes the graph invariant to both coordinate translation and overall map scale.
+
+\begin{table}[H]
+\centering
+\caption{Node and edge features built by \texttt{build\_cluster\_graph()} in \texttt{rl/mtp\_rl/graph.py}.}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Type} & \textbf{Feature} & \textbf{Formula} & \textbf{Geometric Meaning} \\
+\midrule
+Node (6) & \texttt{x\_norm, y\_norm} & $\tilde{p}_i / \max_j \|\tilde{p}_j\|$ & Relative position in $[-1, 1]^2$ \\
+         & \texttt{r\_centroid} & $\|\tilde{p}_i\| / s$ & Boundary vs.\ interior indicator \\
+         & \texttt{d\_nn1} & $D_{i, \text{nn}_1(i)} / s$ & Distance to closest city \\
+         & \texttt{d\_nn3} & $\frac{1}{3}\sum_{r=1}^3 D_{i, \text{nn}_r(i)} / s$ & Local neighborhood spread \\
+         & \texttt{local\_density} & $\min(|\{j \neq i : D_{ij} < 2s\}|, 20)/20$ & Clump density around city $i$ \\
+\midrule
+Edge (5) & \texttt{d\_edge} & $D_{i, j} / s$ & Normalized edge length \\
+         & \texttt{dx, dy} & $(\tilde{p}_j - \tilde{p}_i) / s$ & Directed relative offset ($j \to i$) \\
+         & \texttt{rank} & $r / k_{\text{eff}}$ ($0$ for self-loop) & Proximity rank among neighbors \\
+         & \texttt{is\_self} & $1$ if $j=i$, else $0$ & Distinguishes self-loop from neighbors \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For each node $i$, we connect its $k_{\text{eff}} = \min(k_{\text{graph}}, n-1)$ nearest neighbors ($k_{\text{graph}} = 16$) via directed edges $j \to i$, plus a self-loop $i \to i$, giving $E = n(k_{\text{eff}} + 1)$ edges. During random-cluster training (\texttt{--mode random}), \texttt{\_augment\_coords()} applies a random 2D rotation $\theta \sim \mathcal{U}[0, 2\pi)$ and $50\%$ horizontal reflection so the GAT learns orientation-invariant representations.
+
+% ============================================================================
+\section{GATv2 Actor-Critic Implementation Walkthrough (\texttt{gat.py})}
+% ============================================================================
+
+\subsection{Numerically Stable Segment Softmax (\texttt{\_edge\_softmax})}
+Because each node $i$ can have an arbitrary number of incoming edges, we normalize attention logits $s_{e,h}$ over all edges $e$ sharing the same destination node $\text{dst}[e] = i$:
+\begin{equation}
+  m_{i,h} = \max_{e:\,\text{dst}[e]=i} s_{e,h}, \qquad
+  \alpha_{e,h} = \frac{\exp(s_{e,h} - m_{\text{dst}[e], h})}{\sum_{e':\,\text{dst}[e']=\text{dst}[e]} \exp(s_{e',h} - m_{\text{dst}[e'], h})}.
+\end{equation}
+Subtracting the per-node maximum $m_{i,h}$ (computed with \texttt{scatter\_reduce\_(..., reduce="amax")}) prevents $\exp(\cdot)$ overflow, and clamping the denominator by $10^{-12}$ ensures even isolated nodes in future heterogeneous graphs never produce \texttt{NaN}.
+
+\subsection{Edge-Conditioned \texttt{GATv2Layer} and \texttt{GATEncoder}}
+Given node representations $H \in \mathbb{R}^{n \times d}$, each \texttt{GATv2Layer} performs:
+\begin{enumerate}[nosep]
+  \item \textbf{Linear projections:} $H_s = W_s H$, $H_t = W_t H$, $E_a = W_e F_e$, $E_v = W_{ev} F_e$, reshaped into $H_{\text{heads}}=4$ heads of dimension $d_h = d/4 = 32$.
+  \item \textbf{Dynamic attention:} $\alpha_{e,h} = \operatorname{EdgeSoftmax}\!\bigl(a_h^\top \operatorname{LeakyReLU}(H_{s,\text{src}[e],h} + H_{t,\text{dst}[e],h} + E_{a,e,h})\bigr)$.
+  \item \textbf{Edge-enriched message aggregation:} $\text{msg}_{e,h} = (H_{s,\text{src}[e],h} + E_{v,e,h}) \cdot \alpha_{e,h}$, summed into destination nodes via \texttt{index\_add\_}.
+  \item \textbf{Transformer-style block:} $H \leftarrow \operatorname{LayerNorm}(H + W_O\,\text{agg})$ followed by $H \leftarrow \operatorname{LayerNorm}(H + \operatorname{FFN}(H))$.
+\end{enumerate}
+\texttt{GATEncoder} projects the 6 node features via $\text{Linear}(6 \to d) \to \text{LayerNorm} \to \text{GELU}$ and passes them through $L=3$ stacked \texttt{GATv2Layer} blocks. Dropout is strictly $0.0$ because stochastic dropout causes a mismatch between $\log \pi_{\text{old}}$ and $\log \pi_{\text{new}}$ during PPO ratio computation.
+
+\subsection{Step-Wise Attention Decoder and Graph-Aware Critic}
+Once $H = \texttt{model.encode(graph)} \in \mathbb{R}^{n \times d}$ is computed, decoding step $t$ for a batch of $M$ states is lightweight:
+\begin{enumerate}[nosep]
+  \item \textbf{Dynamic unvisited summary:} Using a single matrix multiply over the boolean visited mask $V_t \in \{0,1\}^{M \times n}$, we compute the mean embedding of all remaining unvisited cities:
+  \begin{equation}
+    \bar{h}_{\text{unv}} \;=\; \frac{(\mathbf{1} - V_t) H}{\max\bigl(\sum_j (1 - V_{t,j}),\, 1\bigr)} \;\in\; \mathbb{R}^{M \times d}.
+  \end{equation}
+  \item \textbf{Context query (Actor):} Combines current city, start city, remaining unvisited topology, and the 4 global features from \texttt{features.py}:
+  \begin{equation}
+    q_t \;=\; \operatorname{MLP}_q\bigl([h_{c_t},\; h_{c_0},\; \bar{h}_{\text{unv}},\; \text{glob\_f}_t]\bigr) \;\in\; \mathbb{R}^{M \times d}.
+  \end{equation}
+  \item \textbf{Candidate keys (Actor):} Fuses each candidate $c$'s static GAT embedding $h_c$ with its 9 dynamic \texttt{v2} candidate features (\texttt{d\_cur}, \texttt{d\_start}, \texttt{rank}, \texttt{d\_next}, \texttt{d\_next3}, \texttt{density}, \texttt{gap}, \texttt{d\_to\_best}, \texttt{d\_pair\_mean}):
+  \begin{equation}
+    k_{t,c} \;=\; \operatorname{MLP}_k\bigl([h_c,\; \text{cand\_f}_{t,c}]\bigr) \;\in\; \mathbb{R}^{M \times K \times d}.
+  \end{equation}
+  \item \textbf{Compatibility logits, clipping, and masking:}
+  \begin{equation}
+    \ell_{t,c} \;=\; \begin{cases}
+      C \tanh\!\left(\dfrac{q_t \cdot k_{t,c}}{\sqrt{d}}\right) & \text{if candidate slot } c \text{ is valid}, \\[0.6em]
+      -10^9 & \text{if slot } c \text{ is padding},
+    \end{cases}
+  \end{equation}
+  with $C = 10.0$ (\texttt{logit\_clip}), producing a masked \texttt{Categorical} distribution over the $K=10$ candidates.
+  \item \textbf{Graph-aware Critic:} Predicts expected normalized remaining return from $[h_{c_t}, h_{c_0}, \bar{h}_{\text{unv}}, \text{crit\_f}_t]$ via a 3-layer GELU MLP, giving much richer geometric context than the 7-scalar MLP critic.
+\end{enumerate}
+
+% ============================================================================
+\section{PPO Training Workflow and Engineering Details (\texttt{train.py})}
+% ============================================================================
+
+\subsection{Efficient Encoder Reuse in Rollout and PPO Minibatches}
+A naive GNN-RL loop that re-encodes the graph at every tour step would run the 3-layer GAT $n \approx 200$ times per rollout. Because the cluster geometry is fixed during an episode, our implementation exploits two key efficiencies:
+\begin{itemize}[nosep]
+  \item \textbf{During \texttt{rollout()}:} \texttt{model.encode(graph)} runs \textbf{once} under \texttt{torch.no\_grad()}, and all $B=64$ parallel episodes over $n-1$ steps simply index into the cached $H \in \mathbb{R}^{n \times d}$.
+  \item \textbf{During \texttt{ppo\_update()}:} All $N = T \times B$ transitions in a rollout belong to the same cluster. For each PPO minibatch (\texttt{ppo\_epochs=4}, \texttt{num\_minibatches=4}), we call \texttt{model.encode(graph)} \textbf{once} with gradients enabled, index $H[\text{cur}]$, $H[\text{start}]$, $H[\text{cand}]$, and backpropagate the PPO loss jointly through both the decoder and all 3 GATv2 layers.
+\end{itemize}
+
+\subsection{PPO Objective, Device Handling, and Self-Describing Checkpoints}
+The RL objective is identical to branch \texttt{DRL}: rewards are normalized by $s \cdot n$, Generalized Advantage Estimation (\texttt{compute\_gae}, $\gamma=1.0$, $\lambda=0.95$) computes advantages $A_t$ and value targets $R_t$, and minibatches minimize:
+\begin{equation}
+  \mathcal{L}(\theta, \phi) \;=\; -\mathbb{E}\!\left[\min\bigl(r_t \hat{A}_t,\; \operatorname{clip}(r_t, 1-\epsilon, 1+\epsilon)\hat{A}_t\bigr)\right]
+  + c_v \operatorname{SmoothL1}(V_\phi, R_t) - c_e \mathcal{H}(\pi_\theta).
+\end{equation}
+\texttt{resolve\_device()} automatically selects CUDA GPU when available and falls back cleanly to CPU otherwise. Checkpoints save \texttt{\{"config": model.config\_dict(), "state\_dict": ...\}}, allowing \texttt{evaluate.py} to auto-detect GAT vs.\ MLP checkpoints while still loading legacy raw MLP \texttt{state\_dict} files.
+
+\begin{table}[H]
+\centering
+\caption{Hyperparameters used for the overnight CPU GATv2 run vs.\ the MLP PPO v2 baseline.}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Category} & \textbf{Parameter} & \textbf{PPO v2 (MLP)} & \textbf{PPO GATv2 (Overnight CPU)} \\
+\midrule
+Architecture & Hidden dim $d$ & $64$ & $128$ \\
+             & GAT layers / heads / $k_{\text{graph}}$ & --- & $3$ / $4$ / $16$ \\
+             & Logit clip $C$ & None & $10.0$ ($10\tanh$) \\
+             & Trainable parameters & $\sim 5{,}400$ & $519{,}809$ \\
+\midrule
+RL / PPO     & Candidate window $K$ & $10$ & $10$ \\
+             & Batch size $B$ (start cities) & $64$ & $64$ \\
+             & Learning rate (Adam) & $3\times 10^{-4}$ & $2\times 10^{-4}$ \\
+             & $\gamma$ / GAE $\lambda$ / $\epsilon_{\text{clip}}$ & $1.0$ / $1.0$ / $0.2$ & $1.0$ / $0.95$ / $0.2$ \\
+             & PPO epochs / minibatches & $4$ / $4$ & $4$ / $4$ \\
+             & Value coef / Entropy coef & $0.5$ / $0.01$ & $0.5$ / $0.01$ \\
+             & Max grad norm / Iterations & $0.5$ / $3{,}000$ & $0.5$ / $2{,}000$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Experimental Results, Diagnostics, and Analysis}
+% ============================================================================
+
+\subsection{Training Progression and PPO Stability (2,000 Iterations on CPU)}
+The full 2,000-iteration run on synthetic random clusters ($n \in [50, 350]$) completed cleanly in $6{,}071$\,s ($\approx 101$\,min, $\sim 3.0$\,s/iter on a 12-thread CPU) with zero numerical instabilities: approximate KL stayed tightly bounded in $[0.0025, 0.0130]$ and clip fractions stayed in $[0.03, 0.10]$. Held-out \texttt{d657/run1} greedy performance improved steadily from $1.007$ at iteration 100 to a best of $0.964$ at iteration 1,500 ($0.969$ at iteration 2,000).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/GAT_PPO_v2/gat_ppo_v2_random_training_curves.png}
+  \caption{PPO + GATv2 ($d=128, L=3, H=4, k_{\text{graph}}=16$) training diagnostics over 2,000 random-cluster iterations on CPU: held-out \texttt{d657/run1} tour ratio (left), policy entropy and critic loss (middle), and PPO KL/clip stability (right).}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\textwidth]{../results/GAT_PPO_v2/learning_curves_mlp_vs_gat.png}
+  \caption{Training progression overlay on held-out \texttt{d657/run1}: MLP baselines (A2C v1, A2C v2, PPO v2) vs.\ PPO + GATv2 (2,000 CPU iterations). Note the contrasting entropy trajectories on the right.}
+\end{figure}
+
+\subsection{Zero-Shot Benchmark Results Across TSPLIB Instances}
+After training, we evaluated \texttt{checkpoints/gat\_ppo\_v2/model.pt} zero-shot across all 12 exported FCM runs (3 runs each of \texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, \texttt{pcb3038}) using greedy rollouts from every start city plus 32 sampled rollouts (\texttt{--samples 32}).
+
+\begin{table}[H]
+\centering
+\caption{Per-run zero-shot evaluation of PPO GATv2 (2k CPU) across all 12 exported TSPLIB runs.}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Instance / Run} & \textbf{NN-best} & \textbf{NN-mean} & \textbf{GATv2 Greedy} & \textbf{GATv2 Best (+32)} & \textbf{Ratio (GATv2 / NN-best)} \\
+\midrule
+\texttt{d657/run1}    &  59,000 &  65,002 &  57,001 &  57,001 & \textbf{0.966} \\
+\texttt{d657/run2}    &  62,248 &  67,842 &  59,051 &  59,051 & \textbf{0.949} \\
+\texttt{d657/run3}    &  58,816 &  64,198 &  57,289 &  57,289 & \textbf{0.974} \\
+\midrule
+\texttt{pr1002/run1}  & 318,865 & 348,994 & 309,283 & 309,283 & \textbf{0.970} \\
+\texttt{pr1002/run2}  & 312,774 & 342,326 & 308,969 & 308,969 & \textbf{0.988} \\
+\texttt{pr1002/run3}  & 312,774 & 342,326 & 308,969 & 308,969 & \textbf{0.988} \\
+\midrule
+\texttt{rl1889/run1}  & 396,219 & 436,582 & 395,335 & 395,335 & \textbf{0.998} \\
+\texttt{rl1889/run2}  & 396,219 & 436,582 & 395,335 & 395,335 & \textbf{0.998} \\
+\texttt{rl1889/run3}  & 395,728 & 429,132 & 394,948 & 394,948 & \textbf{0.998} \\
+\midrule
+\texttt{pcb3038/run1} & 169,723 & 181,089 & 163,813 & 163,813 & \textbf{0.965} \\
+\texttt{pcb3038/run2} & 170,550 & 180,526 & 164,651 & 164,651 & \textbf{0.965} \\
+\texttt{pcb3038/run3} & 170,550 & 180,526 & 164,651 & 164,651 & \textbf{0.965} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Mean total tour length ratio ($\text{Method} / \text{NN-best}$, lower is better) over 3 FCM runs per instance.}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Method} & \textbf{\texttt{d657}} & \textbf{\texttt{pr1002}} & \textbf{\texttt{rl1889}} & \textbf{\texttt{pcb3038}} \\
+\midrule
+NN-best & $1.000$ & $1.000$ & $1.000$ & $1.000$ \\
+ACO (100 it, no 2-opt) & $0.985$ & $1.002$ & $1.017$ & $1.020$ \\
+\textbf{PPO GATv2 (2k CPU, this work)} & \textbf{0.963} & \textbf{0.982} & \textbf{0.998} & \textbf{0.965} \\
+A2C v1 (MLP, 3k iters) & $0.921$ & $0.926$ & $0.930$ & $0.908$ \\
+A2C v2 (MLP, 3k iters) & $0.907$ & $0.911$ & $0.913$ & $0.889$ \\
+PPO v2 (MLP, 3k iters) & $0.903$ & $0.906$ & $0.910$ & $0.885$ \\
+ACO + 2-opt & $0.910$ & $0.904$ & $0.906$ & $0.884$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../results/GAT_PPO_v2/instance_comparison_bars_gat.png}
+  \caption{Cross-instance comparison (mean over 3 FCM runs, lower is better) including PPO GATv2 (2k CPU).}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{../results/GAT_PPO_v2/sample_cluster_tour_d657_gat_v2.png}
+  \caption{Sample cluster tour visualization on \texttt{d657/run1} Cluster 0 (80 cities): Nearest-Neighbor best vs.\ PPO GATv2.}
+\end{figure}
+
+\subsection{Critical Diagnostic Analysis: Why GATv2 Trails MLP at 2,000 Iterations}
+A key strength of this experiment is that the diagnostics immediately pinpoint \emph{why} the 2k-iteration CPU GATv2 ($0.963$--$0.998$) has not yet surpassed the 3k-iteration MLP ($0.885$--$0.910$):
+\begin{enumerate}[nosep]
+  \item \textbf{High-entropy plateau ($\mathcal{H} \approx 1.96$ vs.\ $\ln 10 = 2.30$):} In the overlay plot above, PPO v2 (MLP) entropy steadily decays below $0.4$, producing sharp, confident sampling policies where best-of-32 sampling improves over greedy. In contrast, GATv2's entropy climbed to $1.96$--$2.02$ after iteration 1,200, causing sampled tours to be noisy (\texttt{sampled/NNmean} $= 1.893$) and preventing best-of-32 sampling from improving over greedy (\texttt{best(+samp)} $=$ \texttt{greedy\_best}).
+  \item \textbf{Root cause --- reward scale vs.\ constant entropy bonus + logit clipping:} Per-step rewards are scaled by $1/(s \cdot n)$, making per-step advantage gradients small, while \texttt{entropy\_coef=0.01} stays constant and \texttt{logit\_clip=10.0} bounds logit magnitude. On a $519\text{k}$-parameter attention model ($96\times$ larger than the MLP), the entropy bonus dominates the policy gradient too easily, keeping the policy nearly uniform.
+  \item \textbf{Sample/iteration budget:} A 3-layer multi-head GATv2 requires substantially more gradient steps than a 2-layer 64-unit MLP to converge its graph representations. On a CUDA GPU (estimated $\sim 30$--$50\times$ faster per iteration), $10{,}000$--$20{,}000$ iterations will take only $\sim 15$--$30$ minutes.
+\end{enumerate}
+
+\begin{callout}{Concrete GPU Tuning Checklist to Unlock GATv2 Beyond PPO-MLP}
+When running on your GPU PC, apply these four targeted adjustments:
+\begin{enumerate}[nosep]
+  \item \textbf{Anneal entropy:} Reduce \texttt{entropy\_coef} from $0.01 \to 0.001$ (or start at $0.002$) so the attention decoder sharpens into a confident policy and best-of-$N$ sampling becomes effective.
+  \item \textbf{Longer training + cosine LR decay:} Train for $10{,}000$--$20{,}000$ iterations with cosine LR decay ($2\times 10^{-4} \to 2\times 10^{-5}$).
+  \item \textbf{GAE $\lambda = 1.0$ (exact Monte Carlo return):} Just as \texttt{ppo\_v2} used $\lambda=1.0$ to eliminate critic bootstrap bias on finite tours, setting \texttt{--gae-lambda 1.0} gives GATv2 cleaner full-tour credit assignment.
+  \item \textbf{Expand candidate window:} Once converged at $K=10$, test $K=20$ (or full-cluster pointer decoding) where GATv2's global multi-hop embeddings provide their largest advantage over a local MLP.
+\end{enumerate}
+\end{callout}
+
+% ============================================================================
+\section{Scalability Roadmap: Toward Learned City Reallocation}
+% ============================================================================
+
+Because \texttt{GATv2Layer} and \texttt{GATEncoder} in \texttt{rl/mtp\_rl/gat.py} are built on general sparse \texttt{(edge\_index, edge\_attr)} tensors rather than fixed-degree grids, transitioning to the next phase of this MTP---\textbf{learned city reallocation across clusters}---requires no rewrite of the GNN backbone:
+\begin{itemize}[nosep]
+  \item \textbf{Multi-cluster boundary graph:} Represent all $N$ cities and $M$ cluster centroids as nodes in a single sparse graph, with city--city $k$-NN edges plus city--cluster membership edges (carrying FCM membership weights $u_{ik}$ and current tour-load imbalance as edge/node features).
+  \item \textbf{Reallocation policy head:} Score candidate boundary-city swaps or moves $(c \to C_m)$ using attention between boundary-city embeddings $h_c$ and cluster summary embeddings $h_{C_m}$, trained with PPO to minimize global makespan or total MATSP tour length $\sum_{m=0}^{M-1} L(\pi^{(m)})$.
+  \item \textbf{Two-level coordination:} The intra-cluster GATv2 router evaluates (or fast-approximates) cluster tour costs while the inter-cluster GATv2 allocator shifts boundary cities between agents.
+\end{itemize}
+
+% ============================================================================
+\section{Quick Reference: Running the GAT Pipeline}
+% ============================================================================
+
+\begin{lstlisting}[language=bash]
+# 1. Run unit tests (35 tests: env, features, graph, GATv2, trainer, evaluator)
+cd rl && .venv/bin/pytest -q
+
+# 2. Train GATv2 + PPO (auto-selects CUDA GPU if present, else CPU)
+.venv/bin/python -m mtp_rl.train \
+  --arch gat --algo ppo --mode random --data data/d657/run1 \
+  --hidden 128 --gat-layers 3 --gat-heads 4 --k-graph 16 --k 10 \
+  --batch 64 --lr 2e-4 --iters 2000 --out checkpoints/gat_ppo_v2
+
+# 3. Evaluate zero-shot across all 12 TSPLIB runs and export Go-compatible routes
+.venv/bin/python -m mtp_rl.evaluate \
+  --model checkpoints/gat_ppo_v2/model.pt --data data \
+  --k 10 --samples 32 --save routes_gat.json
+
+# 4. Regenerate all comparison plots into ../results/GAT_PPO_v2/
+.venv/bin/python -m mtp_rl.plot
+\end{lstlisting}
+
+\end{document}
