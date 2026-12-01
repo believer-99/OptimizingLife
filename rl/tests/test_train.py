@@ -168,3 +168,16 @@ def test_scheduled_entropy_coef_and_legacy_gat_checkpoint(tmp_path):
     loaded = load_checkpoint(ckpt, dev)
     assert isinstance(loaded, GATActorCritic)
     assert loaded.use_skip is False and loaded.detach_critic is False
+
+
+def test_gat_multi_cluster_accumulation():
+    rng = np.random.default_rng(1)
+    clusters = [random_cluster(rng, 14, 18) for _ in range(3)]
+    cfg = Config(
+        arch="gat", algo="ppo", hidden=16, gat_layers=2, gat_heads=4, k_graph=6,
+        batch=6, clusters_per_iter=2, lr=1e-3, gae_lambda=1.0,
+        iters=3, eval_every=3, k=6, version=2, device="cpu",
+    )
+    model = train(cfg, lambda r: clusters[int(r.integers(0, len(clusters)))], [clusters[0]], log=lambda *_: None)
+    ev = evaluate(model, clusters[0], cfg, torch.device("cpu"))
+    assert np.isfinite(ev["greedy_mean"]) and ev["greedy_mean"] > 0

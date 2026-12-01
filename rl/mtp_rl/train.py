@@ -34,7 +34,8 @@ class Config:
     augment: bool = False
     device: str = "auto"     # "auto", "cuda", or "cpu"
     k: int = 10
-    batch: int = 64          # start cities per rollout
+    batch: int = 64          # start cities per cluster rollout
+    clusters_per_iter: int = 1  # accumulate gradients across this many clusters per update
     lr: float = 3e-4
     lr_decay: bool = False   # cosine decay lr -> 0.1 * lr
     gamma: float = 1.0
@@ -218,8 +219,7 @@ def compute_gae(rew: torch.Tensor, val: torch.Tensor, gamma: float, lam: float) 
     return adv, adv + val
 
 
-def a2c_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None = None):
-    ent_c = cfg.entropy_coef if ent_coef is None else ent_coef
+def _a2c_loss(model, batch, scale, n, cfg: Config, ent_c: float):
     is_gat = isinstance(model, GATActorCritic)
     T, B, K, C = batch["cf"].shape
     N = T * B
@@ -249,89 +249,130 @@ def a2c_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None 
     value_loss = 0.5 * (ret - value).pow(2).mean()
     entropy = dist.entropy().mean()
     loss = policy_loss + cfg.value_coef * value_loss - ent_c * entropy
+    return loss, dict(policy=policy_loss.item(), value=value_loss.item(), entropy=entropy.item())
+
+
+def a2c_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None = None):
+    ent_c = cfg.entropy_coef if ent_coef is None else ent_coef
+    loss, stats = _a2c_loss(model, batch, scale, n, cfg, ent_c)
     opt.zero_grad()
     loss.backward()
     torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
     opt.step()
-    return dict(policy=policy_loss.item(), value=value_loss.item(), entropy=entropy.item())
+    return stats
 
 
-def ppo_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None = None):
+def a2c_update_multi(model, opt, rollouts, cfg: Config, ent_coef: float | None = None):
+    """Accumulate A2C gradients across multiple cluster rollouts before stepping."""
+    if len(rollouts) == 1:
+        b, sc, n = rollouts[0]
+        return a2c_update(model, opt, b, sc, n, cfg, ent_coef=ent_coef)
     ent_c = cfg.entropy_coef if ent_coef is None else ent_coef
-    is_gat = isinstance(model, GATActorCritic)
+    m = len(rollouts)
+    opt.zero_grad()
+    agg = dict(policy=0.0, value=0.0, entropy=0.0)
+    for batch, scale, n in rollouts:
+        loss, stats = _a2c_loss(model, batch, scale, n, cfg, ent_c)
+        (loss / m).backward()
+        for k in agg:
+            agg[k] += stats[k] / m
+    torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+    opt.step()
+    return agg
+
+
+def _prepare_ppo_flat(batch, scale, n, cfg: Config, is_gat: bool) -> dict:
     T, B, K, C = batch["cf"].shape
     N = T * B
     scaled_rew = batch["rew"] / (scale * n)
     adv, ret = compute_gae(scaled_rew, batch["val"], cfg.gamma, cfg.gae_lambda)
-
-    cf = batch["cf"].reshape(N, K, C)
-    gf = batch["gf"].reshape(N, -1)
-    vf = batch["vf"].reshape(N, -1)
-    valid = batch["valid"].reshape(N, K)
-    act = batch["act"].reshape(N)
-    old_logp = batch["logp"].reshape(N)
-    adv = adv.reshape(N)
-    ret = ret.reshape(N)
+    flat = dict(
+        N=N,
+        cf=batch["cf"].reshape(N, K, C),
+        gf=batch["gf"].reshape(N, -1),
+        vf=batch["vf"].reshape(N, -1),
+        valid=batch["valid"].reshape(N, K),
+        act=batch["act"].reshape(N),
+        old_logp=batch["logp"].reshape(N),
+        adv=adv.reshape(N),
+        ret=ret.reshape(N),
+    )
     if is_gat:
-        cur = batch["cur"].reshape(N)
-        start = batch["start"].reshape(N)
-        vis = batch["visited"].reshape(N, -1)
-        cand = batch["cand"].reshape(N, K)
+        flat["cur"] = batch["cur"].reshape(N)
+        flat["start"] = batch["start"].reshape(N)
+        flat["vis"] = batch["visited"].reshape(N, -1)
+        flat["cand"] = batch["cand"].reshape(N, K)
+        flat["graph"] = batch["graph"]
+    return flat
 
-    mb_size = max(1, N // cfg.num_minibatches)
-    pol_sum = val_sum = ent_sum = kl_sum = clip_sum = 0.0
+
+def _ppo_minibatch_loss(model, flat: dict, idx: torch.Tensor, cfg: Config, ent_c: float, is_gat: bool):
+    if is_gat:
+        node_emb = model.encode(flat["graph"])
+        dist = model.dist(
+            node_emb, flat["cur"][idx], flat["start"][idx], flat["vis"][idx], flat["cand"][idx],
+            flat["cf"][idx], flat["gf"][idx], flat["valid"][idx],
+        )
+        pred_val = model.value(node_emb, flat["cur"][idx], flat["start"][idx], flat["vis"][idx], flat["vf"][idx])
+    else:
+        dist = model.dist(flat["cf"][idx], flat["gf"][idx], flat["valid"][idx])
+        pred_val = model.value(flat["vf"][idx])
+
+    new_logp = dist.log_prob(flat["act"][idx])
+    log_ratio = new_logp - flat["old_logp"][idx]
+    ratio = torch.exp(log_ratio)
+
+    mb_adv = flat["adv"][idx]
+    if mb_adv.numel() > 1:
+        mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
+
+    surr1 = ratio * mb_adv
+    surr2 = torch.clamp(ratio, 1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps) * mb_adv
+    policy_loss = -torch.min(surr1, surr2).mean()
+    value_loss = F.smooth_l1_loss(pred_val, flat["ret"][idx])
+    entropy = dist.entropy().mean()
+    loss = policy_loss + cfg.value_coef * value_loss - ent_c * entropy
+    with torch.no_grad():
+        approx_kl = ((ratio - 1.0) - log_ratio).mean().item()
+        clip_frac = ((ratio - 1.0).abs() > cfg.clip_eps).float().mean().item()
+    return loss, dict(
+        policy=policy_loss.item(),
+        value=value_loss.item(),
+        entropy=entropy.item(),
+        approx_kl=approx_kl,
+        clip_frac=clip_frac,
+    )
+
+
+def ppo_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None = None):
+    return ppo_update_multi(model, opt, [(batch, scale, n)], cfg, ent_coef=ent_coef)
+
+
+def ppo_update_multi(model, opt, rollouts, cfg: Config, ent_coef: float | None = None):
+    """PPO update supporting gradient accumulation across 1 or more cluster rollouts."""
+    ent_c = cfg.entropy_coef if ent_coef is None else ent_coef
+    is_gat = isinstance(model, GATActorCritic)
+    flats = [_prepare_ppo_flat(b, sc, n, cfg, is_gat) for b, sc, n in rollouts]
+    m = len(flats)
+    device = flats[0]["cf"].device
+
+    sums = dict(policy=0.0, value=0.0, entropy=0.0, approx_kl=0.0, clip_frac=0.0)
     updates = 0
     for _ in range(cfg.ppo_epochs):
-        perm = torch.randperm(N, device=cf.device)
-        for s_idx in range(0, N, mb_size):
-            idx = perm[s_idx : s_idx + mb_size]
-            if is_gat:
-                node_emb = model.encode(batch["graph"])
-                dist = model.dist(
-                    node_emb, cur[idx], start[idx], vis[idx], cand[idx],
-                    cf[idx], gf[idx], valid[idx],
-                )
-                pred_val = model.value(node_emb, cur[idx], start[idx], vis[idx], vf[idx])
-            else:
-                dist = model.dist(cf[idx], gf[idx], valid[idx])
-                pred_val = model.value(vf[idx])
-
-            new_logp = dist.log_prob(act[idx])
-            log_ratio = new_logp - old_logp[idx]
-            ratio = torch.exp(log_ratio)
-
-            mb_adv = adv[idx]
-            if mb_adv.numel() > 1:
-                mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
-
-            surr1 = ratio * mb_adv
-            surr2 = torch.clamp(ratio, 1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps) * mb_adv
-            policy_loss = -torch.min(surr1, surr2).mean()
-            value_loss = F.smooth_l1_loss(pred_val, ret[idx])
-            entropy = dist.entropy().mean()
-            loss = policy_loss + cfg.value_coef * value_loss - ent_c * entropy
-
+        perms = [torch.randperm(fl["N"], device=device) for fl in flats]
+        chunks = [torch.chunk(p, cfg.num_minibatches) for p in perms]
+        num_steps = min(len(c) for c in chunks)
+        for step_i in range(num_steps):
             opt.zero_grad()
-            loss.backward()
+            for fl, ch in zip(flats, chunks):
+                loss, stats = _ppo_minibatch_loss(model, fl, ch[step_i], cfg, ent_c, is_gat)
+                (loss / m).backward()
+                for k in sums:
+                    sums[k] += stats[k] / m
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
             opt.step()
-
-            with torch.no_grad():
-                approx_kl = ((ratio - 1.0) - log_ratio).mean().item()
-                clip_frac = ((ratio - 1.0).abs() > cfg.clip_eps).float().mean().item()
-            pol_sum += policy_loss.item()
-            val_sum += value_loss.item()
-            ent_sum += entropy.item()
-            kl_sum += approx_kl
-            clip_sum += clip_frac
             updates += 1
-    return dict(
-        policy=pol_sum / updates,
-        value=val_sum / updates,
-        entropy=ent_sum / updates,
-        approx_kl=kl_sum / updates,
-        clip_frac=clip_sum / updates,
-    )
+    return {k: v / updates for k, v in sums.items()}
 
 
 # ---------------------------------------------------------------- instances
@@ -383,26 +424,32 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
         writer = csv.writer(f)
         writer.writerow(["iter", "mean_len_over_nn_mean", "policy", "value", "entropy", "approx_kl", "clip_frac", "eval_greedy_over_nn_best"])
     t0 = time.time()
-    update_fn = ppo_update if cfg.algo == "ppo" else a2c_update
+    update_fn = ppo_update_multi if cfg.algo == "ppo" else a2c_update_multi
     try:
         for it in range(1, cfg.iters + 1):
-            cluster = pick_cluster(rng)
-            env = TSPEnv(cluster.dist, k=cfg.k)
-            scale = cluster_scale(env)
-            graph = None
-            if is_gat:
-                graph = build_cluster_graph(
-                    cluster, scale=scale, k_graph=cfg.k_graph,
-                    augment=cfg.augment, rng=rng, neigh=env.neigh,
-                ).to(device)
-            starts = rng.integers(0, cluster.size, size=cfg.batch)
-            batch, lengths = rollout(env, scale, model, starts, device, graph=graph)
+            rollouts = []
+            rel_list = []
+            for _ in range(max(cfg.clusters_per_iter, 1)):
+                cluster = pick_cluster(rng)
+                env = TSPEnv(cluster.dist, k=cfg.k)
+                scale = cluster_scale(env)
+                graph = None
+                if is_gat:
+                    graph = build_cluster_graph(
+                        cluster, scale=scale, k_graph=cfg.k_graph,
+                        augment=cfg.augment, rng=rng, neigh=env.neigh,
+                    ).to(device)
+                starts = rng.integers(0, cluster.size, size=cfg.batch)
+                batch, lengths = rollout(env, scale, model, starts, device, graph=graph)
+                rollouts.append((batch, scale, cluster.size))
+                if it % cfg.eval_every == 0:
+                    rel_list.append(lengths.mean() / nn_lengths(cluster, cfg.k).mean())
             ent_c = scheduled_entropy_coef(cfg, it)
-            stats = update_fn(model, opt, batch, scale, cluster.size, cfg, ent_coef=ent_c)
+            stats = update_fn(model, opt, rollouts, cfg, ent_coef=ent_c)
             if sched is not None:
                 sched.step()
             # normalise by NN so curves are comparable across cluster sizes
-            rel = lengths.mean() / nn_lengths(cluster, cfg.k).mean() if it % cfg.eval_every == 0 else float("nan")
+            rel = float(np.mean(rel_list)) if rel_list else float("nan")
             ev = float("nan")
             if it % cfg.eval_every == 0:
                 evs = [evaluate(model, c, cfg, device) for c in eval_clusters]
@@ -442,6 +489,7 @@ def main():
     ap.add_argument("--iters", type=int, default=2000)
     ap.add_argument("--eval-every", type=int, default=100)
     ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--clusters-per-iter", type=int, default=1, help="clusters accumulated per optimizer step")
     ap.add_argument("--lr", type=float, default=None, help="learning rate (default: 3e-4 for mlp, 2e-4 for gat)")
     ap.add_argument("--entropy-coef", type=float, default=None, help="initial entropy coef (default: 0.01 mlp, 0.005 gat)")
     ap.add_argument("--entropy-coef-end", type=float, default=None, help="final annealed entropy coef (default: 0.0005 for gat)")
@@ -469,7 +517,7 @@ def main():
         use_skip=not a.no_skip, detach_critic=not a.no_detach_critic,
         augment=augment, lr_decay=lr_decay,
         device=a.device, k=a.k, iters=a.iters, eval_every=a.eval_every,
-        batch=a.batch, lr=lr, version=a.version, seed=a.seed,
+        batch=a.batch, clusters_per_iter=a.clusters_per_iter, lr=lr, version=a.version, seed=a.seed,
         entropy_coef=entropy_coef, entropy_coef_end=entropy_coef_end,
         ppo_epochs=a.ppo_epochs, num_minibatches=a.minibatches,
         clip_eps=a.clip_eps, gae_lambda=gae_lambda,
