@@ -5,14 +5,19 @@ from mtp_rl.train import (
     Config,
     compute_gae,
     evaluate,
+    load_checkpoint,
     ppo_update,
     random_cluster,
+    resolve_device,
     returns_from_rewards,
     rollout,
+    save_checkpoint,
     train,
 )
 from mtp_rl.env import TSPEnv
 from mtp_rl.features import cluster_scale
+from mtp_rl.gat import GATActorCritic
+from mtp_rl.graph import build_cluster_graph
 from mtp_rl.model import ActorCritic
 
 
@@ -85,3 +90,58 @@ def test_ppo_learns_on_small_cluster():
     after = evaluate(model, c, cfg, dev)
     assert after["greedy_mean"] < before["greedy_mean"]
     assert after["greedy_mean"] <= 1.02 * after["nn_mean"]
+
+
+def test_resolve_device_fallback():
+    assert resolve_device("cpu") == torch.device("cpu")
+    auto_dev = resolve_device("auto")
+    assert auto_dev.type in ("cuda", "cpu")
+
+
+def test_gat_ppo_update_and_checkpoint_roundtrip(tmp_path):
+    rng = np.random.default_rng(0)
+    c = random_cluster(rng, 16, 16)
+    cfg = Config(
+        arch="gat", algo="ppo", hidden=32, gat_layers=2, gat_heads=4,
+        k_graph=8, batch=8, lr=1e-3, k=6, version=2, ppo_epochs=2, num_minibatches=2,
+    )
+    dev = torch.device("cpu")
+    torch.manual_seed(0)
+    model = GATActorCritic(
+        hidden=cfg.hidden, version=cfg.version,
+        gat_layers=cfg.gat_layers, gat_heads=cfg.gat_heads, k_graph=cfg.k_graph,
+    ).to(dev)
+    opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    env = TSPEnv(c.dist, k=cfg.k)
+    scale = cluster_scale(env)
+    graph = build_cluster_graph(c, scale=scale, k_graph=cfg.k_graph, neigh=env.neigh).to(dev)
+
+    batch, _ = rollout(env, scale, model, rng.integers(0, c.size, size=cfg.batch), dev, graph=graph)
+    stats = ppo_update(model, opt, batch, scale, c.size, cfg)
+    assert all(np.isfinite(v) for v in stats.values())
+    assert 0.0 <= stats["clip_frac"] <= 1.0
+
+    ckpt = tmp_path / "gat.pt"
+    save_checkpoint(ckpt, model)
+    loaded = load_checkpoint(ckpt, dev)
+    assert isinstance(loaded, GATActorCritic)
+    assert loaded.config_dict() == model.config_dict()
+    ev_orig = evaluate(model, c, cfg, dev)
+    ev_load = evaluate(loaded, c, cfg, dev)
+    assert np.isclose(ev_orig["greedy_mean"], ev_load["greedy_mean"])
+
+
+def test_gat_ppo_learns_on_small_cluster():
+    rng = np.random.default_rng(0)
+    c = random_cluster(rng, 20, 20)
+    cfg = Config(
+        arch="gat", algo="ppo", hidden=32, gat_layers=2, gat_heads=4, k_graph=8,
+        batch=16, lr=1e-3, iters=50, eval_every=50, k=8, version=2, device="cpu",
+    )
+    dev = torch.device("cpu")
+    torch.manual_seed(0)
+    init_model = GATActorCritic(hidden=32, version=2, gat_layers=2, gat_heads=4, k_graph=8).to(dev)
+    before = evaluate(init_model, c, cfg, dev)
+    model = train(cfg, lambda r: c, [c], log=lambda *_: None)
+    after = evaluate(model, c, cfg, dev)
+    assert after["greedy_mean"] < before["greedy_mean"]
