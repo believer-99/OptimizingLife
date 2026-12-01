@@ -1,0 +1,21 @@
+training arch=gat algo=ppo device=cpu params=519,809
+it   100 | sampled/NNmean 1.081 | eval greedy/NNbest 1.007 | ent 0.48 | kl 0.0034 | clip 0.03 | 263s
+it   200 | sampled/NNmean 1.878 | eval greedy/NNbest 1.064 | ent 1.80 | kl 0.0057 | clip 0.06 | 549s
+it   300 | sampled/NNmean 1.281 | eval greedy/NNbest 1.001 | ent 0.89 | kl 0.0048 | clip 0.04 | 823s
+it   400 | sampled/NNmean 0.980 | eval greedy/NNbest 0.988 | ent 0.39 | kl 0.0046 | clip 0.05 | 1130s
+it   500 | sampled/NNmean 1.103 | eval greedy/NNbest 0.981 | ent 0.71 | kl 0.0130 | clip 0.10 | 1463s
+it   600 | sampled/NNmean 1.596 | eval greedy/NNbest 1.055 | ent 1.45 | kl 0.0067 | clip 0.05 | 1782s
+it   700 | sampled/NNmean 1.646 | eval greedy/NNbest 1.037 | ent 1.81 | kl 0.0041 | clip 0.03 | 2074s
+it   800 | sampled/NNmean 1.020 | eval greedy/NNbest 0.976 | ent 0.64 | kl 0.0025 | clip 0.03 | 2367s
+it   900 | sampled/NNmean 1.250 | eval greedy/NNbest 0.977 | ent 1.06 | kl 0.0058 | clip 0.07 | 2672s
+it  1000 | sampled/NNmean 1.459 | eval greedy/NNbest 1.017 | ent 1.39 | kl 0.0038 | clip 0.03 | 2966s
+it  1100 | sampled/NNmean 1.503 | eval greedy/NNbest 0.998 | ent 1.64 | kl 0.0059 | clip 0.05 | 3301s
+it  1200 | sampled/NNmean 1.705 | eval greedy/NNbest 0.978 | ent 1.70 | kl 0.0070 | clip 0.07 | 3593s
+it  1300 | sampled/NNmean 1.985 | eval greedy/NNbest 1.015 | ent 2.02 | kl 0.0049 | clip 0.04 | 3903s
+it  1400 | sampled/NNmean 2.223 | eval greedy/NNbest 0.980 | ent 2.00 | kl 0.0073 | clip 0.08 | 4181s
+it  1500 | sampled/NNmean 1.656 | eval greedy/NNbest 0.964 | ent 1.71 | kl 0.0067 | clip 0.07 | 4484s
+it  1600 | sampled/NNmean 1.501 | eval greedy/NNbest 0.983 | ent 1.57 | kl 0.0040 | clip 0.04 | 4791s
+it  1700 | sampled/NNmean 1.559 | eval greedy/NNbest 0.967 | ent 1.41 | kl 0.0031 | clip 0.03 | 5112s
+it  1800 | sampled/NNmean 1.705 | eval greedy/NNbest 0.997 | ent 1.91 | kl 0.0068 | clip 0.08 | 5426s
+it  1900 | sampled/NNmean 2.431 | eval greedy/NNbest 0.980 | ent 1.96 | kl 0.0081 | clip 0.10 | 5751s
+it  2000 | sampled/NNmean 1.893 | eval greedy/NNbest 0.969 | ent 1.96 | kl 0.0066 | clip 0.07 | 6071s

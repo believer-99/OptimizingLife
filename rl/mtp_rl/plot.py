@@ -70,9 +70,9 @@ def plot_training_curve(log_csv: Path, out_png: Path, title: str):
     plt.close(fig)
 
 
-def plot_overlay(curves: list[tuple[str, Path]], out_png: Path):
+def plot_overlay(curves: list[tuple[str, Path]], out_png: Path, title: str | None = None):
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
-    fig.suptitle("Training Progression: A2C v1 vs A2C v2 vs PPO v2 (d657 held-out eval)", fontsize=12, fontweight="bold")
+    fig.suptitle(title or "Training Progression: A2C v1 vs A2C v2 vs PPO v2 (d657 held-out eval)", fontsize=12, fontweight="bold")
     for label, p in curves:
         if not p.exists():
             continue
@@ -177,6 +177,33 @@ def main():
         plot_sample_tour(Path("data/d657/run1"), "routes_ppo_mlp_v2.json", res / "DRL_Comparisons/sample_cluster_tour_d657_ppo_v2.png", 0, "PPO v2")
     elif (Path("data/d657/run1/routes_a2c_mlp_v2.json")).exists():
         plot_sample_tour(Path("data/d657/run1"), "routes_a2c_mlp_v2.json", res / "DRL_Comparisons/sample_cluster_tour_d657_a2c_v2.png", 0, "A2C v2")
+
+    # GATv2 plots
+    if Path("checkpoints/gat_ppo_v2/log.csv").exists():
+        plot_training_curve(
+            Path("checkpoints/gat_ppo_v2/log.csv"),
+            res / "GAT_PPO_v2/gat_ppo_v2_random_training_curves.png",
+            "PPO + GATv2 (h=128, L=3, H=4, k_g=16) — Random-Cluster Training (2,000 iters, CPU)",
+        )
+        plot_overlay(
+            [
+                ("A2C v1 (MLP)", Path("checkpoints/random/log.csv")),
+                ("A2C v2 (MLP)", Path("checkpoints/random_v2/log.csv")),
+                ("PPO v2 (MLP)", Path("checkpoints/ppo_v2/log.csv")),
+                ("PPO GATv2 (h=128, 2k CPU)", Path("checkpoints/gat_ppo_v2/log.csv")),
+            ],
+            res / "GAT_PPO_v2/learning_curves_mlp_vs_gat.png",
+            title="Training Progression: MLP Baselines vs PPO + GATv2 (d657 held-out eval)",
+        )
+        plot_comparison_bars(Path(a.summary), res / "GAT_PPO_v2/instance_comparison_bars_gat.png")
+    if (Path("data/d657/run1/routes_gat.json")).exists():
+        plot_sample_tour(
+            Path("data/d657/run1"),
+            "routes_gat.json",
+            res / "GAT_PPO_v2/sample_cluster_tour_d657_gat_v2.png",
+            0,
+            "PPO GATv2",
+        )
 
 
 if __name__ == "__main__":
