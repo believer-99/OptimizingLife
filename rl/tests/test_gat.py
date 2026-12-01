@@ -81,3 +81,41 @@ def test_gat_actor_critic_masks_padding_and_backprops(version):
         assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
         model.zero_grad()
         env.step(a.numpy())
+
+
+def test_gat_detach_critic_isolates_encoder_gradients():
+    torch.manual_seed(0)
+    c = _make_cluster(n=10, seed=3)
+    env = TSPEnv(c.dist, k=6).reset(np.arange(4))
+    scale = cluster_scale(env)
+    graph = build_cluster_graph(c, scale=scale, k_graph=6, neigh=env.neigh)
+    cf, gf, vf, cand, valid = build_features(env, scale, 2)
+
+    model = GATActorCritic(
+        hidden=32, version=2, gat_layers=2, gat_heads=4, k_graph=6,
+        use_skip=True, detach_critic=True,
+    )
+    node_emb = model.encode(graph)
+    cur_t = torch.as_tensor(env.cur, dtype=torch.long)
+    start_t = torch.as_tensor(env.start, dtype=torch.long)
+    vis_t = torch.as_tensor(env.visited, dtype=torch.bool)
+    vf_t = torch.as_tensor(vf)
+
+    # Pure value loss must NOT backpropagate into the GAT encoder
+    val_loss = model.value(node_emb, cur_t, start_t, vis_t, vf_t).pow(2).mean()
+    val_loss.backward()
+    assert all(p.grad is None for p in model.encoder.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.critic_net.parameters())
+
+    # Actor loss MUST backpropagate into both encoder and skip_net
+    model.zero_grad()
+    node_emb = model.encode(graph)
+    dist = model.dist(
+        node_emb, cur_t, start_t, vis_t,
+        torch.as_tensor(cand, dtype=torch.long),
+        torch.as_tensor(cf), torch.as_tensor(gf), torch.as_tensor(valid, dtype=torch.bool),
+    )
+    a = dist.sample()
+    (-dist.log_prob(a).mean()).backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.encoder.parameters())
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.skip_net.parameters())
