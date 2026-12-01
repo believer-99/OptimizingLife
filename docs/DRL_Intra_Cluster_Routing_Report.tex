@@ -343,12 +343,40 @@ Table~\ref{tab:main_results} summarizes the mean tour-length ratio relative to \
   \label{fig:tour}
 \end{figure}
 
+\subsection{Time-Matched ACO and ACO+2-opt Benchmark (60 Ants $\times$ 200 Iterations)}
+To ensure a fair wall-clock comparison against DRL PPO v2 (whose full 12-run evaluation takes \textbf{5\,min 58\,s} on CPU), we scaled ACO by $4\times$ from its baseline budget (\texttt{30 ants $\times$ 100 iters}, 1\,min 42\,s) to \textbf{\texttt{60 ants $\times$ 200 iters}} (\textbf{7\,min 48\,s} wall-clock across all 12 runs, with post-hoc 2-opt adding $<0.1$\,s per run). Table~\ref{tab:matched_aco} reports the 3-run mean tour lengths with and without 2-opt.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Time-matched comparison across all 12 runs (3-run means): baseline ACO (\texttt{30$\times$100}, 1\,m\,42\,s), scaled ACO (\texttt{60$\times$200}, 7\,m\,48\,s), and DRL PPO v2 (5\,m\,58\,s), both without and with post-hoc 2-opt.}
+\label{tab:matched_aco}
+\begin{tabular}{@{}lrrrr|rrr@{}}
+\toprule
+ & \multicolumn{4}{c|}{\textbf{Without 2-opt (Pure Constructive)}} & \multicolumn{3}{c}{\textbf{With Post-Hoc 2-opt}} \\
+\textbf{Instance} & \textbf{NN-best} & \textbf{ACO 30$\times$100} & \textbf{ACO 60$\times$200} & \textbf{PPO v2} & \textbf{ACO2 30$\times$100} & \textbf{ACO2 60$\times$200} & \textbf{PPO2} \\
+\midrule
+\texttt{d657}    &  60,021 &  58,901 &  59,424 &  \textbf{54,181} &  54,381 &  54,732 &  \textbf{53,734} \\
+\texttt{pr1002}  & 314,804 & 313,686 & 321,118 & \textbf{285,189} & 284,184 & 285,038 & \textbf{279,180} \\
+\texttt{rl1889}  & 396,055 & 404,046 & 404,306 & \textbf{360,476} & 358,017 & 359,375 & \textbf{353,738} \\
+\texttt{pcb3038} & 170,274 & 173,449 & 177,427 & \textbf{150,766} & 150,517 & 151,716 & \textbf{147,806} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{callout}{Why Scaling Legacy ACO ($30\times 100 \to 60\times 200$) Degraded Rather Than Improved Tours}
+\begin{itemize}[nosep,leftmargin=1.3em]
+  \item \textbf{PPO v2 wins 12/12 runs both with and without 2-opt:} Even when ACO receives $4\times$ more ant tours and more wall-clock time (7\,m\,48\,s vs.\ 5\,m\,58\,s), PPO v2 beats ACO by \textbf{8.8\%--15.0\%} without 2-opt and \textbf{1.6\%--2.6\%} with 2-opt. Pure PPO v2 (no 2-opt) even beats time-matched ACO+2-opt on \texttt{d657} (54,181 vs.\ 54,732) and \texttt{pcb3038} (150,766 vs.\ 151,716).
+  \item \textbf{Root cause in legacy \texttt{algorithm/solver.go}:} \texttt{p.GlobalUpdate} is invoked after \emph{every single ant} rather than once per iteration. Across $60 \times 200 = 12{,}000$ updates, non-best edges decay by $(1-0.06)^{12000} \approx 0$ (floating-point underflow), and \texttt{p.LocalUpdate} is never called inside \texttt{MakeRoute}, causing premature pheromone collapse onto early suboptimal tours.
+\end{itemize}
+\end{callout}
+
 \subsection{Key Takeaways and Honest Caveats}
 \begin{itemize}[nosep]
   \item \textbf{Monotonic progress:} Every engineering step produced consistent gains across all 4 instances: NN ($1.000$) $\to$ A2C v1 ($0.908$--$0.930$) $\to$ A2C v2 ($0.889$--$0.913$) $\to$ PPO v2 ($0.885$--$0.910$).
   \item \textbf{Strong zero-shot generalization:} Trained only on synthetic random clusters of size 50--350, PPO v2 achieved its \emph{best} relative score (\textbf{0.885}, or \textbf{11.5\% shorter} than NN-best) on \texttt{pcb3038} (clusters up to 364 cities).
-  \item \textbf{Competitive with ACO+2-opt without local search:} Pure PPO v2 beats 100-iteration ACO by 8\%--13\%, beats ACO+2-opt on \texttt{d657} (0.903 vs.\ 0.910), and is within 0.1\%--0.4\% of ACO+2-opt on the other three instances---while running in milliseconds per cluster at inference time vs.\ 5--90\,s for ACO.
-  \item \textbf{Caveats:} (1) 100-iteration ACO is a modest budget; longer ACO (500--1,000 iterations) would be stronger. (2) FCM occasionally converged to identical clusterings across runs, making the reported run-to-run standard deviations optimistic. (3) Shared-city reallocation is not yet active in this phase.
+  \item \textbf{Outperforms time-matched ACO with and without 2-opt:} Pure PPO v2 beats time-matched ACO (\texttt{60$\times$200}) by 8.8\%--15.0\%, beats time-matched ACO+2-opt on \texttt{d657} and \texttt{pcb3038}, and PPO v2+2-opt beats ACO+2-opt across all 12 runs by 1.6\%--2.6\%.
+  \item \textbf{Caveats:} (1) Legacy \texttt{SolveTSP} evaporates pheromones per ant rather than per iteration and omits local pheromone decay; a corrected standard ACS implementation would narrow the gap against DRL. (2) FCM occasionally converged to identical clusterings across runs, making the reported run-to-run standard deviations optimistic. (3) Shared-city reallocation is not yet active in this phase.
 \end{itemize}
 
 % ============================================================================

@@ -34,7 +34,16 @@ func (a ACOPolicy) Route(cities []int, dist [][]float64) ([]int, float64, error)
 		}
 	}
 	tsp := problem.NewTSP(sub, "", "cluster", n)
-	ph := agent.NewPheromone(n, a.Tau0)
+	tau0 := a.Tau0
+	if tau0 <= 0 {
+		_, nnLen := heuristics.BestNearestNeighbor(cities, dist)
+		if nnLen > 0 {
+			tau0 = 1.0 / (float64(n) * nnLen)
+		} else {
+			tau0 = 0.1
+		}
+	}
+	ph := agent.NewPheromone(n, tau0)
 	var best []int
 	bestLen := 0.0
 	for it := 0; it < a.Params.NumIterations; it++ {
