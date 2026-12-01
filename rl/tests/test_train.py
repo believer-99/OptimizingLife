@@ -12,6 +12,7 @@ from mtp_rl.train import (
     returns_from_rewards,
     rollout,
     save_checkpoint,
+    scheduled_entropy_coef,
     train,
 )
 from mtp_rl.env import TSPEnv
@@ -136,7 +137,9 @@ def test_gat_ppo_learns_on_small_cluster():
     c = random_cluster(rng, 20, 20)
     cfg = Config(
         arch="gat", algo="ppo", hidden=32, gat_layers=2, gat_heads=4, k_graph=8,
-        batch=16, lr=1e-3, iters=50, eval_every=50, k=8, version=2, device="cpu",
+        batch=16, lr=1e-3, lr_decay=True, gae_lambda=1.0,
+        entropy_coef=0.005, entropy_coef_end=0.0005,
+        iters=50, eval_every=50, k=8, version=2, device="cpu",
     )
     dev = torch.device("cpu")
     torch.manual_seed(0)
@@ -145,3 +148,23 @@ def test_gat_ppo_learns_on_small_cluster():
     model = train(cfg, lambda r: c, [c], log=lambda *_: None)
     after = evaluate(model, c, cfg, dev)
     assert after["greedy_mean"] < before["greedy_mean"]
+
+
+def test_scheduled_entropy_coef_and_legacy_gat_checkpoint(tmp_path):
+    cfg = Config(entropy_coef=0.005, entropy_coef_end=0.0005, iters=11)
+    assert np.isclose(scheduled_entropy_coef(cfg, 1), 0.005)
+    assert np.isclose(scheduled_entropy_coef(cfg, 6), 0.00275)
+    assert np.isclose(scheduled_entropy_coef(cfg, 11), 0.0005)
+
+    # Simulate an older GAT checkpoint saved before use_skip/detach_critic existed
+    dev = torch.device("cpu")
+    old_m = GATActorCritic(
+        hidden=16, version=2, gat_layers=2, gat_heads=4, k_graph=6,
+        logit_clip=10.0, use_skip=False, detach_critic=False,
+    ).to(dev)
+    ckpt = tmp_path / "old_gat.pt"
+    old_cfg = {k: v for k, v in old_m.config_dict().items() if k not in ("use_skip", "detach_critic")}
+    torch.save({"config": old_cfg, "state_dict": old_m.state_dict()}, ckpt)
+    loaded = load_checkpoint(ckpt, dev)
+    assert isinstance(loaded, GATActorCritic)
+    assert loaded.use_skip is False and loaded.detach_critic is False

@@ -28,12 +28,15 @@ class Config:
     gat_layers: int = 3
     gat_heads: int = 4
     k_graph: int = 16
-    logit_clip: float = 10.0
+    logit_clip: float = 0.0
+    use_skip: bool = True
+    detach_critic: bool = True
     augment: bool = False
     device: str = "auto"     # "auto", "cuda", or "cpu"
     k: int = 10
     batch: int = 64          # start cities per rollout
     lr: float = 3e-4
+    lr_decay: bool = False   # cosine decay lr -> 0.1 * lr
     gamma: float = 1.0
     gae_lambda: float = 0.95
     clip_eps: float = 0.2
@@ -41,11 +44,20 @@ class Config:
     num_minibatches: int = 4
     value_coef: float = 0.5
     entropy_coef: float = 0.01
+    entropy_coef_end: float | None = None
     max_grad_norm: float = 0.5
     iters: int = 2000
     eval_every: int = 100
     seed: int = 0
     version: int = 1         # feature set
+
+
+def scheduled_entropy_coef(cfg: Config, it: int) -> float:
+    """Linearly anneal entropy_coef -> entropy_coef_end over [1, cfg.iters] when configured."""
+    if cfg.entropy_coef_end is None or cfg.iters <= 1:
+        return cfg.entropy_coef
+    frac = min(max((it - 1) / (cfg.iters - 1), 0.0), 1.0)
+    return cfg.entropy_coef + frac * (cfg.entropy_coef_end - cfg.entropy_coef)
 
 
 def resolve_device(device_pref: str = "auto", log=print) -> torch.device:
@@ -68,6 +80,8 @@ def build_model(cfg: Config) -> ActorCritic | GATActorCritic:
             gat_heads=cfg.gat_heads,
             k_graph=cfg.k_graph,
             logit_clip=cfg.logit_clip,
+            use_skip=cfg.use_skip,
+            detach_critic=cfg.detach_critic,
         )
     if cfg.arch == "mlp":
         return ActorCritic(cfg.hidden, cfg.version)
@@ -97,6 +111,8 @@ def load_checkpoint(
                 gat_heads=c.get("gat_heads", 4),
                 k_graph=c.get("k_graph", 16),
                 logit_clip=c.get("logit_clip", 10.0),
+                use_skip=c.get("use_skip", False),
+                detach_critic=c.get("detach_critic", False),
             )
         else:
             model = ActorCritic(c["hidden"], c["version"])
@@ -202,7 +218,8 @@ def compute_gae(rew: torch.Tensor, val: torch.Tensor, gamma: float, lam: float) 
     return adv, adv + val
 
 
-def a2c_update(model, opt, batch, scale, n, cfg: Config):
+def a2c_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None = None):
+    ent_c = cfg.entropy_coef if ent_coef is None else ent_coef
     is_gat = isinstance(model, GATActorCritic)
     T, B, K, C = batch["cf"].shape
     N = T * B
@@ -231,7 +248,7 @@ def a2c_update(model, opt, batch, scale, n, cfg: Config):
     policy_loss = -(dist.log_prob(act) * adv).mean()
     value_loss = 0.5 * (ret - value).pow(2).mean()
     entropy = dist.entropy().mean()
-    loss = policy_loss + cfg.value_coef * value_loss - cfg.entropy_coef * entropy
+    loss = policy_loss + cfg.value_coef * value_loss - ent_c * entropy
     opt.zero_grad()
     loss.backward()
     torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
@@ -239,7 +256,8 @@ def a2c_update(model, opt, batch, scale, n, cfg: Config):
     return dict(policy=policy_loss.item(), value=value_loss.item(), entropy=entropy.item())
 
 
-def ppo_update(model, opt, batch, scale, n, cfg: Config):
+def ppo_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None = None):
+    ent_c = cfg.entropy_coef if ent_coef is None else ent_coef
     is_gat = isinstance(model, GATActorCritic)
     T, B, K, C = batch["cf"].shape
     N = T * B
@@ -291,7 +309,7 @@ def ppo_update(model, opt, batch, scale, n, cfg: Config):
             policy_loss = -torch.min(surr1, surr2).mean()
             value_loss = F.smooth_l1_loss(pred_val, ret[idx])
             entropy = dist.entropy().mean()
-            loss = policy_loss + cfg.value_coef * value_loss - cfg.entropy_coef * entropy
+            loss = policy_loss + cfg.value_coef * value_loss - ent_c * entropy
 
             opt.zero_grad()
             loss.backward()
@@ -348,6 +366,11 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
     rng = np.random.default_rng(cfg.seed)
     model = build_model(cfg).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    sched = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(cfg.iters, 1), eta_min=0.1 * cfg.lr)
+        if cfg.lr_decay
+        else None
+    )
     is_gat = isinstance(model, GATActorCritic)
     n_params = sum(p.numel() for p in model.parameters())
     log(f"training arch={cfg.arch} algo={cfg.algo} device={device} params={n_params:,}")
@@ -374,7 +397,10 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
                 ).to(device)
             starts = rng.integers(0, cluster.size, size=cfg.batch)
             batch, lengths = rollout(env, scale, model, starts, device, graph=graph)
-            stats = update_fn(model, opt, batch, scale, cluster.size, cfg)
+            ent_c = scheduled_entropy_coef(cfg, it)
+            stats = update_fn(model, opt, batch, scale, cluster.size, cfg, ent_coef=ent_c)
+            if sched is not None:
+                sched.step()
             # normalise by NN so curves are comparable across cluster sizes
             rel = lengths.mean() / nn_lengths(cluster, cfg.k).mean() if it % cfg.eval_every == 0 else float("nan")
             ev = float("nan")
@@ -407,17 +433,22 @@ def main():
     ap.add_argument("--gat-layers", type=int, default=3)
     ap.add_argument("--gat-heads", type=int, default=4)
     ap.add_argument("--k-graph", type=int, default=16)
-    ap.add_argument("--logit-clip", type=float, default=10.0)
+    ap.add_argument("--logit-clip", type=float, default=0.0, help="tanh logit clip (0 disables)")
+    ap.add_argument("--no-skip", action="store_true", help="disable residual v2-feature skip in GAT")
+    ap.add_argument("--no-detach-critic", action="store_true", help="allow critic loss to backprop into GAT encoder")
     ap.add_argument("--no-augment", action="store_true", help="disable 2D rotation/flip augmentation in random mode")
+    ap.add_argument("--no-lr-decay", action="store_true", help="disable cosine LR decay for GAT")
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--iters", type=int, default=2000)
     ap.add_argument("--eval-every", type=int, default=100)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=None, help="learning rate (default: 3e-4 for mlp, 2e-4 for gat)")
+    ap.add_argument("--entropy-coef", type=float, default=None, help="initial entropy coef (default: 0.01 mlp, 0.005 gat)")
+    ap.add_argument("--entropy-coef-end", type=float, default=None, help="final annealed entropy coef (default: 0.0005 for gat)")
     ap.add_argument("--ppo-epochs", type=int, default=4)
     ap.add_argument("--minibatches", type=int, default=4)
     ap.add_argument("--clip-eps", type=float, default=0.2)
-    ap.add_argument("--gae-lambda", type=float, default=0.95)
+    ap.add_argument("--gae-lambda", type=float, default=None, help="GAE lambda (default: 0.95 mlp, 1.0 gat)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="checkpoints/run")
     ap.add_argument("--version", type=int, default=2, help="feature set")
@@ -425,16 +456,23 @@ def main():
 
     hidden = a.hidden if a.hidden is not None else (128 if a.arch == "gat" else 64)
     lr = a.lr if a.lr is not None else (2e-4 if a.arch == "gat" else 3e-4)
+    gae_lambda = a.gae_lambda if a.gae_lambda is not None else (1.0 if a.arch == "gat" else 0.95)
+    entropy_coef = a.entropy_coef if a.entropy_coef is not None else (0.005 if a.arch == "gat" else 0.01)
+    entropy_coef_end = a.entropy_coef_end if a.entropy_coef_end is not None else (0.0005 if a.arch == "gat" else None)
     augment = (a.arch == "gat") and (a.mode == "random") and (not a.no_augment)
+    lr_decay = (a.arch == "gat") and (not a.no_lr_decay)
 
     cfg = Config(
         arch=a.arch, algo=a.algo, hidden=hidden,
         gat_layers=a.gat_layers, gat_heads=a.gat_heads,
-        k_graph=a.k_graph, logit_clip=a.logit_clip, augment=augment,
+        k_graph=a.k_graph, logit_clip=a.logit_clip,
+        use_skip=not a.no_skip, detach_critic=not a.no_detach_critic,
+        augment=augment, lr_decay=lr_decay,
         device=a.device, k=a.k, iters=a.iters, eval_every=a.eval_every,
         batch=a.batch, lr=lr, version=a.version, seed=a.seed,
+        entropy_coef=entropy_coef, entropy_coef_end=entropy_coef_end,
         ppo_epochs=a.ppo_epochs, num_minibatches=a.minibatches,
-        clip_eps=a.clip_eps, gae_lambda=a.gae_lambda,
+        clip_eps=a.clip_eps, gae_lambda=gae_lambda,
     )
     real = load_instance(a.data)
     if a.mode == "single":
