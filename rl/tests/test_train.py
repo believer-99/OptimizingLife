@@ -181,3 +181,20 @@ def test_gat_multi_cluster_accumulation():
     model = train(cfg, lambda r: clusters[int(r.integers(0, len(clusters)))], [clusters[0]], log=lambda *_: None)
     ev = evaluate(model, clusters[0], cfg, torch.device("cpu"))
     assert np.isfinite(ev["greedy_mean"]) and ev["greedy_mean"] > 0
+
+
+def test_gat_reinforce_learns_on_small_cluster():
+    rng = np.random.default_rng(2)
+    c = random_cluster(rng, 20, 20)
+    cfg = Config(
+        arch="gat", algo="reinforce", hidden=32, gat_layers=2, gat_heads=4, k_graph=8,
+        batch=16, lr=1e-3, entropy_coef=0.002, entropy_coef_end=0.0002,
+        iters=40, eval_every=40, k=8, version=2, device="cpu",
+    )
+    dev = torch.device("cpu")
+    torch.manual_seed(0)
+    init_model = GATActorCritic(hidden=32, version=2, gat_layers=2, gat_heads=4, k_graph=8).to(dev)
+    before = evaluate(init_model, c, cfg, dev)
+    model = train(cfg, lambda r: c, [c], log=lambda *_: None)
+    after = evaluate(model, c, cfg, dev)
+    assert after["greedy_mean"] < before["greedy_mean"]

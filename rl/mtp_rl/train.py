@@ -23,7 +23,7 @@ from .model import ActorCritic
 @dataclass
 class Config:
     arch: str = "mlp"        # "mlp" or "gat"
-    algo: str = "a2c"        # "a2c" or "ppo"
+    algo: str = "a2c"        # "a2c", "ppo", or "reinforce"
     hidden: int = 64
     gat_layers: int = 3
     gat_heads: int = 4
@@ -344,6 +344,49 @@ def _ppo_minibatch_loss(model, flat: dict, idx: torch.Tensor, cfg: Config, ent_c
     )
 
 
+def reinforce_update_multi(model, opt, rollouts, cfg: Config, ent_coef: float | None = None):
+    """REINFORCE with deterministic greedy rollout baseline (zero critic variance)."""
+    ent_c = cfg.entropy_coef if ent_coef is None else ent_coef
+    is_gat = isinstance(model, GATActorCritic)
+    m = len(rollouts)
+    opt.zero_grad()
+    agg = dict(policy=0.0, value=0.0, entropy=0.0)
+    for batch, scale, n in rollouts:
+        T, B, K, C = batch["cf"].shape
+        N = T * B
+        cf = batch["cf"].reshape(N, K, C)
+        gf = batch["gf"].reshape(N, -1)
+        valid = batch["valid"].reshape(N, K)
+        act = batch["act"].reshape(N)
+        if is_gat:
+            node_emb = model.encode(batch["graph"])
+            dist = model.dist(
+                node_emb,
+                batch["cur"].reshape(N),
+                batch["start"].reshape(N),
+                batch["visited"].reshape(N, -1),
+                batch["cand"].reshape(N, K),
+                cf, gf, valid,
+            )
+        else:
+            dist = model.dist(cf, gf, valid)
+
+        # Positive advantage when sampled tour beats greedy baseline
+        adv = -(batch["samp_len"] - batch["base_len"]) / (scale * n)  # (B,)
+        if adv.numel() > 1 and adv.std() > 1e-8:
+            adv = adv / (adv.std() + 1e-8)
+        logp_ep = dist.log_prob(act).reshape(T, B).mean(dim=0)        # (B,)
+        policy_loss = -(logp_ep * adv.detach()).mean()
+        entropy = dist.entropy().mean()
+        loss = policy_loss - ent_c * entropy
+        (loss / m).backward()
+        agg["policy"] += policy_loss.item() / m
+        agg["entropy"] += entropy.item() / m
+    torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+    opt.step()
+    return agg
+
+
 def ppo_update(model, opt, batch, scale, n, cfg: Config, ent_coef: float | None = None):
     return ppo_update_multi(model, opt, [(batch, scale, n)], cfg, ent_coef=ent_coef)
 
@@ -424,7 +467,12 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
         writer = csv.writer(f)
         writer.writerow(["iter", "mean_len_over_nn_mean", "policy", "value", "entropy", "approx_kl", "clip_frac", "eval_greedy_over_nn_best"])
     t0 = time.time()
-    update_fn = ppo_update_multi if cfg.algo == "ppo" else a2c_update_multi
+    if cfg.algo == "ppo":
+        update_fn = ppo_update_multi
+    elif cfg.algo == "reinforce":
+        update_fn = reinforce_update_multi
+    else:
+        update_fn = a2c_update_multi
     try:
         for it in range(1, cfg.iters + 1):
             rollouts = []
@@ -441,6 +489,10 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
                     ).to(device)
                 starts = rng.integers(0, cluster.size, size=cfg.batch)
                 batch, lengths = rollout(env, scale, model, starts, device, graph=graph)
+                if cfg.algo == "reinforce":
+                    _, base_lengths = rollout(env, scale, model, starts, device, greedy=True, graph=graph)
+                    batch["base_len"] = torch.as_tensor(base_lengths, dtype=torch.float32, device=device)
+                    batch["samp_len"] = torch.as_tensor(lengths, dtype=torch.float32, device=device)
                 rollouts.append((batch, scale, cluster.size))
                 if it % cfg.eval_every == 0:
                     rel_list.append(lengths.mean() / nn_lengths(cluster, cfg.k).mean())
@@ -471,7 +523,7 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arch", choices=["mlp", "gat"], default="mlp")
-    ap.add_argument("--algo", choices=["a2c", "ppo"], default="ppo")
+    ap.add_argument("--algo", choices=["a2c", "ppo", "reinforce"], default="ppo")
     ap.add_argument("--mode", choices=["single", "random"], default="single")
     ap.add_argument("--data", default="data/d657/run1", help="run dir (single: cluster source; eval clusters)")
     ap.add_argument("--cluster", type=int, default=0, help="cluster index for --mode single")
