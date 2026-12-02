@@ -10,3 +10,4 @@ __pycache__/
 /rl/checkpoints/
 /rl/*.log
 /rl/*.err
+/rl/data_matsp/*/*/cluster_*.bin
