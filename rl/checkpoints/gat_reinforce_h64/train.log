@@ -1,0 +1,13 @@
+training arch=gat algo=reinforce device=cpu params=138,307
+it    50 | sampled/NNmean 2.704 | eval greedy/NNbest 1.044 *best* | ent 2.24 | 48s
+it   100 | sampled/NNmean 2.429 | eval greedy/NNbest 0.963 *best* | ent 2.19 | 92s
+it   150 | sampled/NNmean 2.429 | eval greedy/NNbest 0.962 *best* | ent 2.22 | 167s
+it   200 | sampled/NNmean 2.077 | eval greedy/NNbest 0.955 *best* | ent 2.19 | 240s
+it   250 | sampled/NNmean 2.034 | eval greedy/NNbest 0.957 | ent 2.01 | 308s
+it   300 | sampled/NNmean 1.817 | eval greedy/NNbest 0.967 | ent 1.91 | 375s
+it   350 | sampled/NNmean 1.528 | eval greedy/NNbest 0.960 | ent 1.69 | 439s
+it   400 | sampled/NNmean 1.928 | eval greedy/NNbest 0.965 | ent 1.97 | 523s
+it   450 | sampled/NNmean 1.464 | eval greedy/NNbest 0.960 | ent 1.70 | 594s
+it   500 | sampled/NNmean 1.716 | eval greedy/NNbest 0.968 | ent 1.97 | 666s
+it   550 | sampled/NNmean 1.672 | eval greedy/NNbest 0.969 | ent 1.91 | 718s
+it   600 | sampled/NNmean 1.487 | eval greedy/NNbest 0.969 | ent 1.58 | 771s

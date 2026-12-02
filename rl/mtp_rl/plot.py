@@ -191,11 +191,18 @@ def main():
                 ("A2C v2 (MLP)", Path("checkpoints/random_v2/log.csv")),
                 ("PPO v2 (MLP)", Path("checkpoints/ppo_v2/log.csv")),
                 ("PPO GATv2 (h=128, 2k CPU)", Path("checkpoints/gat_ppo_v2/log.csv")),
+                ("REINFORCE GATv2 (h=64, 600 it)", Path("checkpoints/gat_reinforce_h64/log.csv")),
             ],
             res / "GAT_PPO_v2/learning_curves_mlp_vs_gat.png",
-            title="Training Progression: MLP Baselines vs PPO + GATv2 (d657 held-out eval)",
+            title="Training Progression: MLP Baselines vs GATv2 (PPO & REINFORCE, d657 held-out eval)",
         )
         plot_comparison_bars(Path(a.summary), res / "GAT_PPO_v2/instance_comparison_bars_gat.png")
+    if Path("checkpoints/gat_reinforce_h64/log.csv").exists():
+        plot_training_curve(
+            Path("checkpoints/gat_reinforce_h64/log.csv"),
+            res / "GAT_PPO_v2/gat_reinforce_h64_training_curves.png",
+            "REINFORCE + GATv2 (h=64, Greedy Baseline, Stabilized) — 600 iters (12.8 min CPU)",
+        )
     if (Path("data/d657/run1/routes_gat.json")).exists():
         plot_sample_tour(
             Path("data/d657/run1"),
@@ -203,6 +210,14 @@ def main():
             res / "GAT_PPO_v2/sample_cluster_tour_d657_gat_v2.png",
             0,
             "PPO GATv2",
+        )
+    if (Path("data/d657/run1/routes_gat_reinforce.json")).exists():
+        plot_sample_tour(
+            Path("data/d657/run1"),
+            "routes_gat_reinforce.json",
+            res / "GAT_PPO_v2/sample_cluster_tour_d657_gat_reinforce.png",
+            0,
+            "REINFORCE GATv2",
         )
 
 
