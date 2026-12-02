@@ -1,8 +1,10 @@
-// Command export runs FCM clustering and dumps every cluster for the Python RL side.
+// Command export runs FCM clustering and dumps every cluster (plus shared-city
+// memberships for MATSP reallocation) for the Python RL side.
 //
 // Layout: <out>/<instance>/run<R>/meta.json  and  cluster_<k>.bin
 // cluster_<k>.bin = n*n little-endian float64 distances, row-major, local indices
-// meta.json lists, per cluster, the global city ids (local index i -> ids[i]) and coords.
+// meta.json lists per-cluster global city ids/coords plus global coords, centroids,
+// shared_cities, and shared_memberships for MATSP reallocation.
 package main
 
 import (
@@ -16,10 +18,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/believer-99/MTP/algorithm"
 	readDatset "github.com/believer-99/MTP/dataset/readDataset"
+	"github.com/believer-99/MTP/problem"
 )
 
 type clusterMeta struct {
@@ -31,12 +35,16 @@ type clusterMeta struct {
 }
 
 type instanceMeta struct {
-	Instance       string        `json:"instance"`
-	EdgeWeightType string        `json:"edge_weight_type"`
-	NumCities      int           `json:"num_cities"`
-	NumAgents      int           `json:"num_agents"`
-	Run            int           `json:"run"`
-	Clusters       []clusterMeta `json:"clusters"`
+	Instance          string               `json:"instance"`
+	EdgeWeightType    string               `json:"edge_weight_type"`
+	NumCities         int                  `json:"num_cities"`
+	NumAgents         int                  `json:"num_agents"`
+	Run               int                  `json:"run"`
+	Coords            [][2]float64         `json:"coords"`
+	Centroids         [][2]float64         `json:"centroids"`
+	SharedCities      map[string][]int     `json:"shared_cities"`
+	SharedMemberships map[string][]float64 `json:"shared_memberships"`
+	Clusters          []clusterMeta        `json:"clusters"`
 }
 
 func writeMatrix(path string, dist [][]float64, ids []int) error {
@@ -72,19 +80,52 @@ func main() {
 				fmt.Fprintf(os.Stderr, "%s: parse error: %v\n", name, err)
 				break
 			}
-			centroids, _, err := algorithm.ClusterFCM(coords, *numAgents)
+			centroids, memValues, err := algorithm.ClusterFCM(coords, *numAgents)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "%s: fcm error: %v\n", name, err)
 				continue
 			}
 			clusters := algorithm.ClusterCitiesByCentroid(coords, centroids)
+			matsp := problem.NewMATSP(dist, ewt, name, n, *numAgents)
+			sharedCities, _ := algorithm.CalculateSharedCities(matsp, memValues)
 
 			dir := filepath.Join(*out, name, fmt.Sprintf("run%d", r))
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
-			meta := instanceMeta{Instance: name, EdgeWeightType: ewt, NumCities: n, NumAgents: *numAgents, Run: r}
+
+			allCoords := make([][2]float64, n)
+			for i := 0; i < n; i++ {
+				allCoords[i] = [2]float64{coords[i].X, coords[i].Y}
+			}
+			allCentroids := make([][2]float64, len(centroids))
+			for k, c := range centroids {
+				allCentroids[k] = [2]float64{c.X, c.Y}
+			}
+			scJSON := make(map[string][]int, len(sharedCities))
+			smJSON := make(map[string][]float64, len(sharedCities))
+			for cityID, agentIDs := range sharedCities {
+				key := strconv.Itoa(cityID)
+				scJSON[key] = agentIDs
+				mems := make([]float64, len(agentIDs))
+				for i, agID := range agentIDs {
+					mems[i] = memValues[agID][cityID]
+				}
+				smJSON[key] = mems
+			}
+
+			meta := instanceMeta{
+				Instance:          name,
+				EdgeWeightType:    ewt,
+				NumCities:         n,
+				NumAgents:         *numAgents,
+				Run:               r,
+				Coords:            allCoords,
+				Centroids:         allCentroids,
+				SharedCities:      scJSON,
+				SharedMemberships: smJSON,
+			}
 			sizes := make([]int, 0, len(clusters))
 			for k, c := range clusters {
 				ids := append([]int(nil), c...)
@@ -107,7 +148,8 @@ func main() {
 				os.Exit(1)
 			}
 			sort.Ints(sizes)
-			fmt.Printf("%-9s run%d n=%-5d cluster sizes (sorted): %v\n", name, r, n, sizes)
+			fmt.Printf("%-9s run%-2d n=%-5d shared=%-4d cluster sizes (sorted): %v\n",
+				name, r, n, len(sharedCities), sizes)
 		}
 	}
 }
