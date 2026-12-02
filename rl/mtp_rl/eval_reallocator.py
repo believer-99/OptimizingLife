@@ -94,7 +94,12 @@ def main():
     print(f"{'run':<16}{'init_FCM':>10}{'greedy_hr':>10}{'rl_best':>10}{'rl/init':>9}{'hr/init':>9}{'moves':>7}")
 
     per: dict[str, list[dict]] = {}
-    for run in sorted(Path(a.data).glob("*/run*")):
+    root = Path(a.data)
+    if (root / "meta.json").exists():
+        run_dirs = [root]
+    else:
+        run_dirs = sorted(root.glob("*/run*")) or sorted(root.glob("run*"))
+    for run in run_dirs:
         r = evaluate_matsp_run(model, run, router, device, a.mode, a.max_steps, a.samples, a.save)
         per.setdefault(run.parent.name, []).append(r)
         print(
