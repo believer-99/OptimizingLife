@@ -126,9 +126,12 @@ class GATEncoder(nn.Module):
         )
 
     def forward(self, graph: ClusterGraph) -> torch.Tensor:
-        h = self.in_proj(graph.node_feats)
+        # Smoothly compress extreme multi-blob outlier ratios (e.g. d/scale ~ 80) while staying ~linear near 0
+        nf = torch.asinh(graph.node_feats)
+        ea = torch.asinh(graph.edge_attr)
+        h = self.in_proj(nf)
         for layer in self.layers:
-            h = layer(h, graph.edge_index, graph.edge_attr)
+            h = layer(h, graph.edge_index, ea)
         return h
 
 
@@ -147,6 +150,8 @@ class GATActorCritic(nn.Module):
         logit_clip: float = 0.0,
         use_skip: bool = True,
         detach_critic: bool = True,
+        qk_norm: bool = True,
+        gat_scale: float = 2.0,
     ):
         super().__init__()
         c, g, cr = dims(version)
@@ -158,6 +163,8 @@ class GATActorCritic(nn.Module):
         self.logit_clip = logit_clip
         self.use_skip = use_skip
         self.detach_critic = detach_critic
+        self.qk_norm = qk_norm
+        self.gat_scale = gat_scale
         self._scale = 1.0 / math.sqrt(hidden)
 
         self.encoder = GATEncoder(
@@ -180,6 +187,8 @@ class GATActorCritic(nn.Module):
             nn.GELU(),
             nn.Linear(hidden, hidden),
         )
+        self.q_norm = nn.LayerNorm(hidden) if qk_norm else None
+        self.k_norm = nn.LayerNorm(hidden) if qk_norm else None
         # Optional residual local-feature skip so untrained GAT dims don't drown out v2 features
         if use_skip:
             skip_h = min(hidden, 64)
@@ -190,7 +199,7 @@ class GATActorCritic(nn.Module):
                 nn.Tanh(),
                 nn.Linear(skip_h, 1),
             )
-            self.gat_gate = nn.Parameter(torch.tensor(0.1))
+            self.gat_gate = nn.Parameter(torch.tensor(0.05))
         else:
             self.skip_net = None
             self.gat_gate = None
@@ -198,9 +207,9 @@ class GATActorCritic(nn.Module):
         # Graph-aware critic: [h_cur, h_start, h_unv_mean, crit_f] -> (M, 1)
         self.critic_net = nn.Sequential(
             nn.Linear(3 * hidden + cr, hidden),
-            nn.GELU(),
+            nn.Tanh(),
             nn.Linear(hidden, hidden),
-            nn.GELU(),
+            nn.Tanh(),
             nn.Linear(hidden, 1),
         )
 
@@ -215,6 +224,8 @@ class GATActorCritic(nn.Module):
             logit_clip=self.logit_clip,
             use_skip=self.use_skip,
             detach_critic=self.detach_critic,
+            qk_norm=self.qk_norm,
+            gat_scale=self.gat_scale,
         )
 
     def encode(self, graph: ClusterGraph) -> torch.Tensor:
@@ -252,13 +263,23 @@ class GATActorCritic(nn.Module):
         h_unv = self.unvisited_mean(node_emb, visited)                # (M, D)
         h_cand = node_emb[cand]                                       # (M, K, D)
 
-        q = self.query_net(torch.cat([h_cur, h_start, h_unv, glob_f], dim=-1))       # (M, D)
-        k = self.cand_net(torch.cat([h_cand, cand_f], dim=-1))                        # (M, K, D)
+        cf_in = torch.asinh(cand_f) if self.qk_norm else cand_f
+        gf_in = torch.asinh(glob_f) if self.qk_norm else glob_f
+        q = self.query_net(torch.cat([h_cur, h_start, h_unv, gf_in], dim=-1))         # (M, D)
+        k = self.cand_net(torch.cat([h_cand, cf_in], dim=-1))                         # (M, K, D)
+        if self.q_norm is not None:
+            q = self.q_norm(q)
+            k = self.k_norm(k)
         gat_score = (q.unsqueeze(1) * k).sum(dim=-1) * self._scale                    # (M, K)
         if self.skip_net is not None:
             g_exp = glob_f.unsqueeze(1).expand(-1, cand_f.shape[1], -1)
             skip_score = self.skip_net(torch.cat([cand_f, g_exp], dim=-1)).squeeze(-1)
-            raw = skip_score + self.gat_gate * gat_score
+            if self.qk_norm:
+                # Bounded GAT residual in [-gat_scale, +gat_scale] prevents logit/KL explosions
+                gat_delta = self.gat_scale * torch.tanh(self.gat_gate) * torch.tanh(gat_score)
+            else:
+                gat_delta = self.gat_gate * gat_score
+            raw = skip_score + gat_delta
         else:
             raw = gat_score
         if self.logit_clip > 0:
@@ -278,7 +299,8 @@ class GATActorCritic(nn.Module):
         h_cur = emb[cur]
         h_start = emb[start]
         h_unv = self.unvisited_mean(emb, visited)
-        return self.critic_net(torch.cat([h_cur, h_start, h_unv, crit_f], dim=-1)).squeeze(-1)
+        vf_in = torch.asinh(crit_f) if self.qk_norm else crit_f
+        return self.critic_net(torch.cat([h_cur, h_start, h_unv, vf_in], dim=-1)).squeeze(-1)
 
     def dist(
         self,

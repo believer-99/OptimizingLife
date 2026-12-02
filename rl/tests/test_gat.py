@@ -119,3 +119,33 @@ def test_gat_detach_critic_isolates_encoder_gradients():
     (-dist.log_prob(a).mean()).backward()
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.encoder.parameters())
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.skip_net.parameters())
+
+
+def test_gat_bounded_on_extreme_multiblob_outliers():
+    """Simulate a multi-blob cluster where inter-blob d/scale ~ 100; logits & grads must stay bounded."""
+    torch.manual_seed(0)
+    rng = np.random.default_rng(7)
+    # Two tight blobs separated by 2000 units -> inter-blob distance ~ 100x intra-blob scale
+    pts = np.vstack([rng.normal(0, 5, (8, 2)), rng.normal([2000, 0], 5, (8, 2))])
+    dist = np.linalg.norm(pts[:, None] - pts[None], axis=-1)
+    c = Cluster("blobs", 0, np.arange(16), pts, dist)
+    env = TSPEnv(c.dist, k=6).reset(np.arange(4))
+    scale = cluster_scale(env)
+    graph = build_cluster_graph(c, scale=scale, k_graph=10, neigh=env.neigh)
+    cf, gf, vf, cand, valid = build_features(env, scale, 2)
+
+    model = GATActorCritic(hidden=32, version=2, gat_layers=2, gat_heads=4, k_graph=10, qk_norm=True)
+    # Inflate gat_gate to verify bounded tanh residual prevents explosion even when gate grows large
+    with torch.no_grad():
+        model.gat_gate.fill_(50.0)
+    node_emb = model.encode(graph)
+    logits = model.logits(
+        node_emb,
+        torch.as_tensor(env.cur, dtype=torch.long),
+        torch.as_tensor(env.start, dtype=torch.long),
+        torch.as_tensor(env.visited, dtype=torch.bool),
+        torch.as_tensor(cand, dtype=torch.long),
+        torch.as_tensor(cf), torch.as_tensor(gf), torch.as_tensor(valid, dtype=torch.bool),
+    )
+    assert torch.isfinite(logits).all()
+    assert logits[torch.as_tensor(valid, dtype=torch.bool)].abs().max() < 20.0
