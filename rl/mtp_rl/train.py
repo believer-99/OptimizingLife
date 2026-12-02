@@ -31,6 +31,8 @@ class Config:
     logit_clip: float = 0.0
     use_skip: bool = True
     detach_critic: bool = True
+    qk_norm: bool = True
+    gat_scale: float = 2.0
     augment: bool = False
     device: str = "auto"     # "auto", "cuda", or "cpu"
     k: int = 10
@@ -41,6 +43,7 @@ class Config:
     gamma: float = 1.0
     gae_lambda: float = 0.95
     clip_eps: float = 0.2
+    target_kl: float = 0.0   # >0 enables PPO KL early stopping per epoch
     ppo_epochs: int = 4
     num_minibatches: int = 4
     value_coef: float = 0.5
@@ -83,6 +86,8 @@ def build_model(cfg: Config) -> ActorCritic | GATActorCritic:
             logit_clip=cfg.logit_clip,
             use_skip=cfg.use_skip,
             detach_critic=cfg.detach_critic,
+            qk_norm=cfg.qk_norm,
+            gat_scale=cfg.gat_scale,
         )
     if cfg.arch == "mlp":
         return ActorCritic(cfg.hidden, cfg.version)
@@ -114,6 +119,8 @@ def load_checkpoint(
                 logit_clip=c.get("logit_clip", 10.0),
                 use_skip=c.get("use_skip", False),
                 detach_critic=c.get("detach_critic", False),
+                qk_norm=c.get("qk_norm", False),
+                gat_scale=c.get("gat_scale", 2.0),
             )
         else:
             model = ActorCritic(c["hidden"], c["version"])
@@ -405,16 +412,22 @@ def ppo_update_multi(model, opt, rollouts, cfg: Config, ent_coef: float | None =
         perms = [torch.randperm(fl["N"], device=device) for fl in flats]
         chunks = [torch.chunk(p, cfg.num_minibatches) for p in perms]
         num_steps = min(len(c) for c in chunks)
+        ep_kl = 0.0
         for step_i in range(num_steps):
             opt.zero_grad()
+            step_kl = 0.0
             for fl, ch in zip(flats, chunks):
                 loss, stats = _ppo_minibatch_loss(model, fl, ch[step_i], cfg, ent_c, is_gat)
                 (loss / m).backward()
                 for k in sums:
                     sums[k] += stats[k] / m
+                step_kl += stats["approx_kl"] / m
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
             opt.step()
             updates += 1
+            ep_kl += step_kl
+        if cfg.target_kl > 0.0 and (ep_kl / max(num_steps, 1)) > cfg.target_kl:
+            break
     return {k: v / updates for k, v in sums.items()}
 
 
@@ -467,6 +480,7 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
         writer = csv.writer(f)
         writer.writerow(["iter", "mean_len_over_nn_mean", "policy", "value", "entropy", "approx_kl", "clip_frac", "eval_greedy_over_nn_best"])
     t0 = time.time()
+    best_ev = float("inf")
     if cfg.algo == "ppo":
         update_fn = ppo_update_multi
     elif cfg.algo == "reinforce":
@@ -506,8 +520,14 @@ def train(cfg: Config, pick_cluster, eval_clusters, out_dir: Path | None = None,
             if it % cfg.eval_every == 0:
                 evs = [evaluate(model, c, cfg, device) for c in eval_clusters]
                 ev = float(np.mean([e["greedy_best"] / e["nn_best"] for e in evs]))
+                best_tag = ""
+                if ev < best_ev:
+                    best_ev = ev
+                    if out_dir:
+                        save_checkpoint(out_dir / "best_model.pt", model)
+                    best_tag = " *best*"
                 extra = f" | kl {stats['approx_kl']:.4f} | clip {stats['clip_frac']:.2f}" if cfg.algo == "ppo" else ""
-                log(f"it {it:5d} | sampled/NNmean {rel:.3f} | eval greedy/NNbest {ev:.3f} | "
+                log(f"it {it:5d} | sampled/NNmean {rel:.3f} | eval greedy/NNbest {ev:.3f}{best_tag} | "
                     f"ent {stats['entropy']:.2f}{extra} | {time.time()-t0:.0f}s")
             if writer and it % cfg.eval_every == 0:
                 writer.writerow([it, rel, stats["policy"], stats["value"], stats["entropy"],
@@ -542,12 +562,13 @@ def main():
     ap.add_argument("--eval-every", type=int, default=100)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--clusters-per-iter", type=int, default=1, help="clusters accumulated per optimizer step")
-    ap.add_argument("--lr", type=float, default=None, help="learning rate (default: 3e-4 for mlp, 2e-4 for gat)")
+    ap.add_argument("--lr", type=float, default=None, help="learning rate (default: 3e-4 for mlp, 1e-4 for gat)")
     ap.add_argument("--entropy-coef", type=float, default=None, help="initial entropy coef (default: 0.01 mlp, 0.005 gat)")
     ap.add_argument("--entropy-coef-end", type=float, default=None, help="final annealed entropy coef (default: 0.0005 for gat)")
     ap.add_argument("--ppo-epochs", type=int, default=4)
     ap.add_argument("--minibatches", type=int, default=4)
     ap.add_argument("--clip-eps", type=float, default=0.2)
+    ap.add_argument("--target-kl", type=float, default=None, help="PPO KL early stop threshold (default: 0.005 gat, 0 mlp)")
     ap.add_argument("--gae-lambda", type=float, default=None, help="GAE lambda (default: 0.95 mlp, 1.0 gat)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="checkpoints/run")
@@ -555,8 +576,9 @@ def main():
     a = ap.parse_args()
 
     hidden = a.hidden if a.hidden is not None else (128 if a.arch == "gat" else 64)
-    lr = a.lr if a.lr is not None else (2e-4 if a.arch == "gat" else 3e-4)
+    lr = a.lr if a.lr is not None else (1e-4 if a.arch == "gat" else 3e-4)
     gae_lambda = a.gae_lambda if a.gae_lambda is not None else (1.0 if a.arch == "gat" else 0.95)
+    target_kl = a.target_kl if a.target_kl is not None else (0.005 if a.arch == "gat" else 0.0)
     entropy_coef = a.entropy_coef if a.entropy_coef is not None else (0.005 if a.arch == "gat" else 0.01)
     entropy_coef_end = a.entropy_coef_end if a.entropy_coef_end is not None else (0.0005 if a.arch == "gat" else None)
     augment = (a.arch == "gat") and (a.mode == "random") and (not a.no_augment)
@@ -572,7 +594,7 @@ def main():
         batch=a.batch, clusters_per_iter=a.clusters_per_iter, lr=lr, version=a.version, seed=a.seed,
         entropy_coef=entropy_coef, entropy_coef_end=entropy_coef_end,
         ppo_epochs=a.ppo_epochs, num_minibatches=a.minibatches,
-        clip_eps=a.clip_eps, gae_lambda=gae_lambda,
+        clip_eps=a.clip_eps, target_kl=target_kl, gae_lambda=gae_lambda,
     )
     real = load_instance(a.data)
     if a.mode == "single":

@@ -156,18 +156,21 @@ def test_scheduled_entropy_coef_and_legacy_gat_checkpoint(tmp_path):
     assert np.isclose(scheduled_entropy_coef(cfg, 6), 0.00275)
     assert np.isclose(scheduled_entropy_coef(cfg, 11), 0.0005)
 
-    # Simulate an older GAT checkpoint saved before use_skip/detach_critic existed
+    # Simulate an older GAT checkpoint saved before use_skip/detach_critic/qk_norm existed
     dev = torch.device("cpu")
     old_m = GATActorCritic(
         hidden=16, version=2, gat_layers=2, gat_heads=4, k_graph=6,
-        logit_clip=10.0, use_skip=False, detach_critic=False,
+        logit_clip=10.0, use_skip=False, detach_critic=False, qk_norm=False,
     ).to(dev)
     ckpt = tmp_path / "old_gat.pt"
-    old_cfg = {k: v for k, v in old_m.config_dict().items() if k not in ("use_skip", "detach_critic")}
+    old_cfg = {
+        k: v for k, v in old_m.config_dict().items()
+        if k not in ("use_skip", "detach_critic", "qk_norm", "gat_scale")
+    }
     torch.save({"config": old_cfg, "state_dict": old_m.state_dict()}, ckpt)
     loaded = load_checkpoint(ckpt, dev)
     assert isinstance(loaded, GATActorCritic)
-    assert loaded.use_skip is False and loaded.detach_critic is False
+    assert loaded.use_skip is False and loaded.detach_critic is False and loaded.qk_norm is False
 
 
 def test_gat_multi_cluster_accumulation():
@@ -198,3 +201,19 @@ def test_gat_reinforce_learns_on_small_cluster():
     model = train(cfg, lambda r: c, [c], log=lambda *_: None)
     after = evaluate(model, c, cfg, dev)
     assert after["greedy_mean"] < before["greedy_mean"]
+
+
+def test_best_checkpoint_and_target_kl_early_stop(tmp_path):
+    rng = np.random.default_rng(3)
+    c = random_cluster(rng, 16, 16)
+    cfg = Config(
+        arch="gat", algo="ppo", hidden=16, gat_layers=2, gat_heads=4, k_graph=6,
+        batch=8, lr=5e-4, gae_lambda=1.0, target_kl=0.005,
+        iters=4, eval_every=2, k=6, version=2, device="cpu",
+    )
+    out = tmp_path / "run"
+    train(cfg, lambda r: c, [c], out_dir=out, log=lambda *_: None)
+    assert (out / "model.pt").exists()
+    assert (out / "best_model.pt").exists()
+    best_m = load_checkpoint(out / "best_model.pt", torch.device("cpu"))
+    assert isinstance(best_m, GATActorCritic) and best_m.qk_norm is True
