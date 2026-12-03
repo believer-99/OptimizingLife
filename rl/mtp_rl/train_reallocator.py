@@ -18,7 +18,7 @@ import torch.nn.functional as F
 from .matsp_data import MATSPInstance, load_matsp_instance, random_matsp_instance
 from .matsp_env import MATSPReallocEnv, greedy_reallocate, precompute_initial_routes
 from .matsp_graph import MultiViewGraph, build_multiview_graph
-from .reallocator_gat import MultiViewGATReallocator, save_reallocator
+from .reallocator_gat import MultiViewGATReallocator, load_reallocator, save_reallocator
 from .routers import ClusterRouter, make_router
 
 
@@ -327,19 +327,24 @@ def train_gat_reallocator(
     eval_instances: list[MATSPInstance],
     out_dir: Path | None = None,
     log=print,
+    init_checkpoint: str | Path | None = None,
 ) -> MultiViewGATReallocator:
     device = resolve_device(cfg.device, log=log)
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
 
-    model = MultiViewGATReallocator(
-        hidden=cfg.hidden,
-        gat_layers=cfg.gat_layers,
-        gat_heads=cfg.gat_heads,
-        k_local=cfg.k_local,
-        k_global=cfg.k_global,
-        gat_scale=cfg.gat_scale,
-    ).to(device)
+    if init_checkpoint is not None:
+        model = load_reallocator(init_checkpoint, device)
+        log(f"warm-starting MultiViewGATReallocator from {init_checkpoint}")
+    else:
+        model = MultiViewGATReallocator(
+            hidden=cfg.hidden,
+            gat_layers=cfg.gat_layers,
+            gat_heads=cfg.gat_heads,
+            k_local=cfg.k_local,
+            k_global=cfg.k_global,
+            gat_scale=cfg.gat_scale,
+        ).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
     sched = (
         torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(cfg.iters, 1), eta_min=0.1 * cfg.lr)
@@ -453,6 +458,7 @@ def main():
     ap.add_argument("--eval-every", type=int, default=50)
     ap.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--init", default=None, help="optional checkpoint .pt to warm-start from")
     ap.add_argument("--out", default="checkpoints/realloc_gat")
     a = ap.parse_args()
 
@@ -472,7 +478,7 @@ def main():
         n_lo=a.n_lo, n_hi=a.n_hi, lr=a.lr, iters=a.iters, eval_every=a.eval_every,
         device=a.device, seed=a.seed,
     )
-    train_gat_reallocator(cfg, router, eval_insts, Path(a.out))
+    train_gat_reallocator(cfg, router, eval_insts, Path(a.out), init_checkpoint=a.init)
 
 
 if __name__ == "__main__":

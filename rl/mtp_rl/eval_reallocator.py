@@ -85,6 +85,7 @@ def main():
     ap.add_argument("--samples", type=int, default=8, help="extra sampled reallocation sweeps (best-of)")
     ap.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     ap.add_argument("--save", default=None, help="optional routes JSON filename inside each run dir")
+    ap.add_argument("--resume", action="store_true", help="skip runs where --save JSON already exists and load cached metrics")
     a = ap.parse_args()
 
     device = resolve_device(a.device)
@@ -102,7 +103,17 @@ def main():
         run_dirs = sorted(root.glob("*/run*")) or sorted(root.glob("run*"))
 
     for run in run_dirs:
-        r = evaluate_matsp_run(model, run, router, device, a.mode, a.max_steps, a.samples, a.save)
+        if a.resume and a.save and (run / a.save).exists():
+            saved = json.loads((run / a.save).read_text())
+            r = dict(
+                init=float(saved["init_total"]),
+                greedy_heur=float(saved["greedy_realloc_total"]),
+                rl_greedy=float(saved["rl_total"]),
+                rl_best=float(saved["rl_total"]),
+                moves=int(saved["moves_made"]),
+            )
+        else:
+            r = evaluate_matsp_run(model, run, router, device, a.mode, a.max_steps, a.samples, a.save)
         per.setdefault(run.parent.name, []).append(r)
         print(
             f"{run.parent.name + '/' + run.name:<16}{r['init']:>10.0f}{r['greedy_heur']:>10.0f}"
