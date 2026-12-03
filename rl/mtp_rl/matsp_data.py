@@ -138,23 +138,101 @@ def fcm_cluster(
     return centroids, mem, clusters, owner
 
 
+VALID_LAYOUTS = ("mixed", "clustered", "uniform", "gaussian", "grid", "anisotropic", "legacy")
+
+
+def sample_layout_coords(
+    rng: np.random.Generator,
+    n: int,
+    num_agents: int = 10,
+    layout: str = "mixed",
+) -> np.ndarray:
+    """Sample 2D city coordinates from uniform, multi-scale Gaussian, grid-block, or anisotropic layouts.
+
+    Layouts:
+      - 'mixed': 15% uniform, 35% multi-scale Gaussian clusters, 25% perturbed grid blocks, 25% anisotropic bands
+      - 'clustered': non-uniform only (40% Gaussian, 30% grid blocks, 30% anisotropic bands)
+      - 'uniform' | 'gaussian' | 'grid' | 'anisotropic': single family
+      - 'legacy': original 50% uniform + 50% isotropic Gaussian (sigma=75)
+    """
+    if layout not in VALID_LAYOUTS:
+        raise ValueError(f"unknown layout {layout!r}; expected one of {VALID_LAYOUTS}")
+
+    if layout == "legacy":
+        if rng.random() < 0.5:
+            return np.ascontiguousarray(rng.random((n, 2)) * 1000.0, dtype=np.float64)
+        blobs = int(rng.integers(max(4, num_agents // 2), num_agents + 6))
+        centers = rng.random((blobs, 2)) * 1000.0
+        pts = centers[rng.integers(0, blobs, n)] + rng.normal(0.0, 75.0, (n, 2))
+        return np.ascontiguousarray(pts, dtype=np.float64)
+
+    kind = layout
+    if layout == "mixed":
+        kind = str(rng.choice(["uniform", "gaussian", "grid", "anisotropic"], p=[0.15, 0.35, 0.25, 0.25]))
+    elif layout == "clustered":
+        kind = str(rng.choice(["gaussian", "grid", "anisotropic"], p=[0.40, 0.30, 0.30]))
+
+    if kind == "uniform":
+        pts = rng.random((n, 2)) * 1000.0
+    elif kind == "gaussian":
+        blobs = int(rng.integers(max(4, num_agents // 2), num_agents + 7))
+        centers = rng.random((blobs, 2)) * 1000.0
+        weights = rng.dirichlet(np.full(blobs, 1.5))
+        sigmas = rng.uniform(20.0, 95.0, size=blobs)
+        assign = rng.choice(blobs, size=n, p=weights)
+        pts = centers[assign] + rng.normal(0.0, 1.0, (n, 2)) * sigmas[assign, None]
+    elif kind == "grid":
+        n_blocks = int(rng.integers(2, 6))
+        weights = rng.dirichlet(np.full(n_blocks, 2.0))
+        counts = np.maximum(rng.multinomial(n, weights), 0)
+        blocks = []
+        for cnt in counts:
+            if cnt <= 0:
+                continue
+            cols = max(1, int(round(np.sqrt(cnt * rng.uniform(0.5, 2.0)))))
+            rows = max(1, int(np.ceil(cnt / cols)))
+            w = float(rng.uniform(140.0, 420.0))
+            h = float(rng.uniform(140.0, 420.0))
+            x0 = float(rng.uniform(0.0, 1000.0 - w))
+            y0 = float(rng.uniform(0.0, 1000.0 - h))
+            xs = np.linspace(x0, x0 + w, cols)
+            ys = np.linspace(y0, y0 + h, rows)
+            gx, gy = np.meshgrid(xs, ys)
+            grid_pts = np.column_stack([gx.ravel(), gy.ravel()])
+            sel = rng.choice(grid_pts.shape[0], size=cnt, replace=(cnt > grid_pts.shape[0]))
+            step = max(w / max(cols, 1), h / max(rows, 1))
+            jitter = rng.normal(0.0, 0.12 * step, (cnt, 2))
+            blocks.append(grid_pts[sel] + jitter)
+        pts = np.vstack(blocks)
+    else:  # anisotropic corridors / elongated clusters
+        blobs = int(rng.integers(max(4, num_agents // 2), num_agents + 4))
+        centers = rng.random((blobs, 2)) * 1000.0
+        weights = rng.dirichlet(np.full(blobs, 1.5))
+        assign = rng.choice(blobs, size=n, p=weights)
+        angles = rng.uniform(0.0, np.pi, size=blobs)
+        major = rng.uniform(60.0, 170.0, size=blobs)
+        minor = major / rng.uniform(4.0, 10.0, size=blobs)
+        local = rng.normal(0.0, 1.0, (n, 2))
+        lx = local[:, 0] * major[assign]
+        ly = local[:, 1] * minor[assign]
+        ca, sa = np.cos(angles[assign]), np.sin(angles[assign])
+        pts = centers[assign] + np.column_stack([lx * ca - ly * sa, lx * sa + ly * ca])
+
+    return np.ascontiguousarray(pts, dtype=np.float64)
+
+
 def random_matsp_instance(
     rng: np.random.Generator,
     num_agents: int = 10,
     n_lo: int = 120,
     n_hi: int = 360,
     threshold: float = 0.8,
+    layout: str = "mixed",
 ) -> MATSPInstance:
     """Generate a synthetic 10-agent MATSP instance with FCM clusters and shared boundary cities."""
-    for _ in range(10):
+    for _ in range(16):
         n = int(rng.integers(n_lo, n_hi + 1))
-        if rng.random() < 0.5:
-            pts = rng.random((n, 2)) * 1000.0
-        else:
-            blobs = int(rng.integers(max(4, num_agents // 2), num_agents + 6))
-            centers = rng.random((blobs, 2)) * 1000.0
-            pts = centers[rng.integers(0, blobs, n)] + rng.normal(0, 75.0, (n, 2))
-        pts = np.ascontiguousarray(pts, dtype=np.float64)
+        pts = sample_layout_coords(rng, n, num_agents=num_agents, layout=layout)
         centroids, mem, clusters, owner = fcm_cluster(pts, num_agents=num_agents, rng=rng)
         if any(len(c) < 2 for c in clusters):
             continue
@@ -164,7 +242,7 @@ def random_matsp_instance(
         dist = np.linalg.norm(pts[:, None] - pts[None], axis=-1)
         scale = compute_global_scale(dist)
         return MATSPInstance(
-            name="synthetic",
+            name=f"synthetic:{layout}",
             coords=pts,
             dist=dist,
             num_agents=num_agents,

@@ -5,12 +5,24 @@ import numpy as np
 import torch
 
 from mtp_rl.matsp_data import (
+    VALID_LAYOUTS,
     dihedral_transform,
     load_matsp_instance,
     random_matsp_instance,
 )
 from mtp_rl.model import ActorCritic
 from mtp_rl.routers import NNRouter, TwoOptRouter, closed_tour_length, make_router
+
+
+def test_random_matsp_instance_all_layouts():
+    rng = np.random.default_rng(7)
+    for layout in VALID_LAYOUTS:
+        inst = random_matsp_instance(rng, num_agents=10, n_lo=120, n_hi=150, layout=layout)
+        assert inst.num_agents == 10
+        assert 120 <= inst.num_cities <= 150
+        assert np.all(np.isfinite(inst.coords))
+        assert len(inst.shared_cities) > 0
+        assert all(len(c) >= 2 for c in inst.clusters)
 
 
 def test_random_matsp_instance_10_agents_and_shared_cities():
