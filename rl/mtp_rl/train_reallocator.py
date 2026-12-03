@@ -15,17 +15,29 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .matsp_data import MATSPInstance, load_matsp_instance, random_matsp_instance
+from .matsp_data import (
+    VALID_LAYOUTS,
+    MATSPInstance,
+    load_matsp_instance,
+    random_matsp_instance,
+)
 from .matsp_env import MATSPReallocEnv, greedy_reallocate, precompute_initial_routes
 from .matsp_graph import MultiViewGraph, build_multiview_graph
 from .reallocator_gat import MultiViewGATReallocator, load_reallocator, save_reallocator
+from .reallocator_mlp import (
+    MLPReallocator,
+    load_reallocator as load_mlp_reallocator,
+    save_reallocator as save_mlp_reallocator,
+)
 from .routers import ClusterRouter, make_router
 
 
 @dataclass
 class GATReallocConfig:
+    arch: str = "gat"               # "gat" (MultiViewGATReallocator) or "mlp" (MLPReallocator)
     algo: str = "reinforce"         # "reinforce" (Park et al. Alg. 1) or "ppo"
     mode: str = "sweep"             # "sweep" (Option 3) or "single_step" (Option 1)
+    layout: str = "mixed"           # synthetic coordinate layout family
     max_steps: int | None = 30
     fairness_weight: float = 0.0    # 0.0 => minimize total route length
     num_agents: int = 10
@@ -353,8 +365,8 @@ def train_gat_reallocator(
     )
     n_params = sum(p.numel() for p in model.parameters())
     log(
-        f"training MultiViewGATReallocator algo={cfg.algo} mode={cfg.mode} router={router.name} "
-        f"device={device} params={n_params:,}"
+        f"training MultiViewGATReallocator algo={cfg.algo} mode={cfg.mode} layout={cfg.layout} "
+        f"router={router.name} device={device} params={n_params:,}"
     )
 
     eval_cached = []
@@ -380,7 +392,9 @@ def train_gat_reallocator(
             inst_groups: list[tuple[MultiViewGraph, list[dict]]] = []
             tr_ratios = []
             for _ in range(cfg.insts_per_iter):
-                inst = random_matsp_instance(rng, num_agents=cfg.num_agents, n_lo=cfg.n_lo, n_hi=cfg.n_hi)
+                inst = random_matsp_instance(
+                    rng, num_agents=cfg.num_agents, n_lo=cfg.n_lo, n_hi=cfg.n_hi, layout=cfg.layout
+                )
                 init_r, init_l = precompute_initial_routes(inst, router)
                 sym = int(rng.integers(0, 8)) if cfg.augment_sym else None
                 mvg = build_multiview_graph(
@@ -436,10 +450,307 @@ def train_gat_reallocator(
     return model
 
 
+def rollout_mlp_episode(
+    inst: MATSPInstance,
+    router: ClusterRouter,
+    model: MLPReallocator,
+    device: torch.device,
+    cfg: GATReallocConfig,
+    greedy: bool = False,
+    initial_routes=None,
+    initial_lengths=None,
+    reroute_on_done: bool = True,
+) -> dict:
+    """Run one shared-city reallocation episode with MLPReallocator."""
+    env = MATSPReallocEnv(
+        inst,
+        router,
+        mode=cfg.mode,
+        max_steps=cfg.max_steps,
+        fairness_weight=cfg.fairness_weight,
+        reroute_on_done=reroute_on_done,
+    )
+    obs = env.reset(initial_routes=initial_routes, initial_lengths=initial_lengths)
+    mfs, gfs, acts, logps, vals, rews = [], [], [], [], [], []
+    with torch.no_grad():
+        while not env.done:
+            mf = torch.as_tensor(obs["move_feats"], dtype=torch.float32, device=device)
+            gf = torch.as_tensor(obs["global_feats"], dtype=torch.float32, device=device)
+            logits = model.logits(mf, gf)
+            if greedy:
+                a = int(logits.argmax().item())
+            else:
+                dist = torch.distributions.Categorical(logits=logits)
+                a_t = dist.sample()
+                a = int(a_t.item())
+                mfs.append(mf)
+                gfs.append(gf)
+                acts.append(a_t)
+                logps.append(dist.log_prob(a_t))
+                vals.append(model.value(mf, gf))
+            obs, r, _, _ = env.step(a)
+            if not greedy:
+                rews.append(r)
+    return dict(
+        mfs=mfs,
+        gfs=gfs,
+        acts=acts,
+        logps=logps,
+        vals=vals,
+        rews=rews,
+        init_total=env.init_total,
+        final_total=env.total_length,
+        ratio=env.total_length / env.init_total,
+        moves_made=len(env.moved),
+        total_return=float(sum(rews)),
+        routes=[list(r) for r in env.routes],
+    )
+
+
+def ppo_update_mlp(
+    model: MLPReallocator,
+    opt: torch.optim.Optimizer,
+    episodes: list[dict],
+    cfg: GATReallocConfig,
+    ent_c: float,
+    device: torch.device,
+) -> dict:
+    """PPO update with GAE and target-KL early stopping for MLPReallocator."""
+    all_mfs, all_gfs, all_acts, all_old_lp, all_adv, all_ret = [], [], [], [], [], []
+    for ep in episodes:
+        if not ep["rews"]:
+            continue
+        adv, ret = _compute_gae(ep["rews"], ep["vals"], cfg.gamma, cfg.gae_lambda, device)
+        all_mfs.extend(ep["mfs"])
+        all_gfs.extend(ep["gfs"])
+        all_acts.extend(ep["acts"])
+        all_old_lp.extend(ep["logps"])
+        all_adv.append(adv)
+        all_ret.append(ret)
+
+    if not all_mfs:
+        return dict(policy=0.0, value=0.0, entropy=0.0, approx_kl=0.0, clip_frac=0.0)
+
+    adv_t = torch.cat(all_adv)
+    ret_t = torch.cat(all_ret)
+    if adv_t.numel() > 1:
+        adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
+
+    sums = dict(policy=0.0, value=0.0, entropy=0.0, approx_kl=0.0, clip_frac=0.0)
+    epochs_run = 0
+    for _ in range(cfg.ppo_epochs):
+        opt.zero_grad()
+        pol_l, val_l, ent_l, kl_vals, clip_vals = [], [], [], [], []
+        for mf, gf, act, old_lp, a_i, r_i in zip(
+            all_mfs, all_gfs, all_acts, all_old_lp, adv_t, ret_t
+        ):
+            dist = model.dist(mf, gf)
+            new_lp = dist.log_prob(act)
+            log_ratio = new_lp - old_lp
+            ratio = torch.exp(log_ratio)
+            s1 = ratio * a_i
+            s2 = torch.clamp(ratio, 1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps) * a_i
+            pol_l.append(-torch.min(s1, s2))
+            val_l.append(F.smooth_l1_loss(model.value(mf, gf), r_i))
+            ent_l.append(dist.entropy())
+            with torch.no_grad():
+                kl_vals.append(((ratio - 1.0) - log_ratio).item())
+                clip_vals.append(float((ratio - 1.0).abs().item() > cfg.clip_eps))
+
+        p_loss = torch.stack(pol_l).mean()
+        v_loss = torch.stack(val_l).mean()
+        e_val = torch.stack(ent_l).mean()
+        loss = p_loss + cfg.value_coef * v_loss - ent_c * e_val
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+        opt.step()
+
+        ep_kl = float(np.mean(kl_vals))
+        sums["policy"] += p_loss.item()
+        sums["value"] += v_loss.item()
+        sums["entropy"] += e_val.item()
+        sums["approx_kl"] += ep_kl
+        sums["clip_frac"] += float(np.mean(clip_vals))
+        epochs_run += 1
+        if cfg.target_kl > 0.0 and ep_kl > cfg.target_kl:
+            break
+    return {k: v / max(epochs_run, 1) for k, v in sums.items()}
+
+
+def reinforce_update_mlp(
+    model: MLPReallocator,
+    opt: torch.optim.Optimizer,
+    inst_groups: list[list[dict]],
+    cfg: GATReallocConfig,
+    ent_c: float,
+    device: torch.device,
+) -> dict:
+    """Shared-baseline REINFORCE update for MLPReallocator."""
+    opt.zero_grad()
+    pol_l, ent_l = [], []
+    for grp in inst_groups:
+        rets = torch.tensor([e["total_return"] for e in grp], dtype=torch.float32, device=device)
+        advs = rets - rets.mean()
+        if advs.numel() > 1 and advs.std() > 1e-8:
+            advs = advs / (advs.std() + 1e-8)
+        for ep, a_val in zip(grp, advs):
+            if not ep["rews"]:
+                continue
+            lps, ents = [], []
+            for mf, gf, act in zip(ep["mfs"], ep["gfs"], ep["acts"]):
+                dist = model.dist(mf, gf)
+                lps.append(dist.log_prob(act))
+                ents.append(dist.entropy())
+            pol_l.append(-a_val * torch.stack(lps).sum())
+            ent_l.append(torch.stack(ents).mean())
+    if not pol_l:
+        return dict(policy=0.0, value=0.0, entropy=0.0, approx_kl=float("nan"), clip_frac=float("nan"))
+    p_loss = torch.stack(pol_l).mean()
+    e_val = torch.stack(ent_l).mean()
+    (p_loss - ent_c * e_val).backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+    opt.step()
+    return dict(
+        policy=p_loss.item(), value=0.0, entropy=e_val.item(),
+        approx_kl=float("nan"), clip_frac=float("nan"),
+    )
+
+
+def evaluate_mlp_instances(
+    model: MLPReallocator,
+    eval_cached: list[tuple[MATSPInstance, list[list[int]], np.ndarray]],
+    router: ClusterRouter,
+    cfg: GATReallocConfig,
+    device: torch.device,
+) -> dict:
+    ratios, greedy_ratios, moves = [], [], []
+    with torch.no_grad():
+        for inst, init_r, init_l in eval_cached:
+            ep = rollout_mlp_episode(
+                inst, router, model, device, cfg, greedy=True,
+                initial_routes=init_r, initial_lengths=init_l,
+            )
+            gr = greedy_reallocate(
+                inst, router, mode=cfg.mode, max_steps=cfg.max_steps,
+                fairness_weight=cfg.fairness_weight,
+                initial_routes=init_r, initial_lengths=init_l,
+            )
+            ratios.append(ep["ratio"])
+            greedy_ratios.append(gr["ratio"])
+            moves.append(ep["moves_made"])
+    return dict(
+        rl_over_init=float(np.mean(ratios)),
+        greedy_over_init=float(np.mean(greedy_ratios)),
+        mean_moves=float(np.mean(moves)),
+    )
+
+
+def train_mlp_reallocator(
+    cfg: GATReallocConfig,
+    router: ClusterRouter,
+    eval_instances: list[MATSPInstance],
+    out_dir: Path | None = None,
+    log=print,
+    init_checkpoint: str | Path | None = None,
+) -> MLPReallocator:
+    device = resolve_device(cfg.device, log=log)
+    torch.manual_seed(cfg.seed)
+    rng = np.random.default_rng(cfg.seed)
+
+    if init_checkpoint is not None:
+        model = load_mlp_reallocator(init_checkpoint, device)
+        log(f"warm-starting MLPReallocator from {init_checkpoint}")
+    else:
+        model = MLPReallocator(hidden=cfg.hidden).to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    sched = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(cfg.iters, 1), eta_min=0.1 * cfg.lr)
+        if cfg.lr_decay
+        else None
+    )
+    n_params = sum(p.numel() for p in model.parameters())
+    log(
+        f"training MLPReallocator algo={cfg.algo} mode={cfg.mode} layout={cfg.layout} "
+        f"router={router.name} device={device} params={n_params:,}"
+    )
+
+    eval_cached = [(inst, *precompute_initial_routes(inst, router)) for inst in eval_instances]
+
+    writer, f = None, None
+    if out_dir:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        f = open(out_dir / "log.csv", "w", newline="")
+        writer = csv.writer(f)
+        writer.writerow([
+            "iter", "train_ratio", "eval_rl_over_init", "eval_greedy_over_init",
+            "mean_moves", "policy", "value", "entropy", "approx_kl", "clip_frac",
+        ])
+
+    t0 = time.time()
+    best_eval = float("inf")
+    try:
+        for it in range(1, cfg.iters + 1):
+            inst_groups: list[list[dict]] = []
+            flat_eps: list[dict] = []
+            for _ in range(cfg.insts_per_iter):
+                inst = random_matsp_instance(
+                    rng, num_agents=cfg.num_agents, n_lo=cfg.n_lo, n_hi=cfg.n_hi, layout=cfg.layout
+                )
+                init_r, init_l = precompute_initial_routes(inst, router)
+                grp = [
+                    rollout_mlp_episode(
+                        inst, router, model, device, cfg, greedy=False,
+                        initial_routes=init_r, initial_lengths=init_l,
+                    )
+                    for _ in range(cfg.rollouts_per_inst)
+                ]
+                inst_groups.append(grp)
+                flat_eps.extend(grp)
+
+            ent_c = scheduled_entropy(cfg, it)
+            if cfg.algo == "reinforce":
+                stats = reinforce_update_mlp(model, opt, inst_groups, cfg, ent_c, device)
+            else:
+                stats = ppo_update_mlp(model, opt, flat_eps, cfg, ent_c, device)
+            if sched is not None:
+                sched.step()
+
+            if it % cfg.eval_every == 0:
+                tr_r = float(np.mean([e["ratio"] for e in flat_eps]))
+                ev = evaluate_mlp_instances(model, eval_cached, router, cfg, device)
+                tag = ""
+                if ev["rl_over_init"] < best_eval:
+                    best_eval = ev["rl_over_init"]
+                    if out_dir:
+                        save_mlp_reallocator(out_dir / "best_model.pt", model)
+                    tag = " *best*"
+                kl_s = f" | kl {stats['approx_kl']:.4f}" if cfg.algo == "ppo" else ""
+                log(
+                    f"it {it:4d} | train/init {tr_r:.4f} | eval RL/init {ev['rl_over_init']:.4f}{tag} "
+                    f"(greedy {ev['greedy_over_init']:.4f}) | moves {ev['mean_moves']:.1f} "
+                    f"| ent {stats['entropy']:.2f}{kl_s} | {time.time() - t0:.0f}s"
+                )
+                if writer:
+                    writer.writerow([
+                        it, tr_r, ev["rl_over_init"], ev["greedy_over_init"],
+                        ev["mean_moves"], stats["policy"], stats["value"], stats["entropy"],
+                        stats["approx_kl"], stats["clip_frac"],
+                    ])
+                    f.flush()
+    finally:
+        if f is not None:
+            f.close()
+    if out_dir:
+        save_mlp_reallocator(out_dir / "model.pt", model)
+    return model
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--algo", choices=["reinforce", "ppo"], default="reinforce")
+    ap.add_argument("--arch", choices=["gat", "mlp"], default="gat")
+    ap.add_argument("--algo", choices=["reinforce", "ppo"], default="ppo")
     ap.add_argument("--mode", choices=["sweep", "single_step"], default="sweep")
+    ap.add_argument("--layout", choices=list(VALID_LAYOUTS), default="mixed")
     ap.add_argument("--router", default="nn", help="'nn', '2opt', or path to GATv2/MLP intra-cluster .pt")
     ap.add_argument("--eval-data", default="data_matsp/d657/run1")
     ap.add_argument("--hidden", type=int, default=128)
@@ -454,6 +765,7 @@ def main():
     ap.add_argument("--n-lo", type=int, default=120)
     ap.add_argument("--n-hi", type=int, default=320)
     ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--target-kl", type=float, default=0.005)
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--eval-every", type=int, default=50)
     ap.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
@@ -471,14 +783,19 @@ def main():
         eval_insts = [load_matsp_instance(p) for p in sorted(eval_path.glob("run*"))[:3]]
 
     cfg = GATReallocConfig(
-        algo=a.algo, mode=a.mode, max_steps=a.max_steps, fairness_weight=a.fairness_weight,
+        arch=a.arch, algo=a.algo, mode=a.mode, layout=a.layout,
+        max_steps=a.max_steps, fairness_weight=a.fairness_weight,
         hidden=a.hidden, gat_layers=a.gat_layers, gat_heads=a.gat_heads,
         k_local=a.k_local, k_global=a.k_global,
         rollouts_per_inst=a.rollouts, insts_per_iter=a.insts_per_iter,
-        n_lo=a.n_lo, n_hi=a.n_hi, lr=a.lr, iters=a.iters, eval_every=a.eval_every,
+        n_lo=a.n_lo, n_hi=a.n_hi, lr=a.lr, target_kl=a.target_kl,
+        iters=a.iters, eval_every=a.eval_every,
         device=a.device, seed=a.seed,
     )
-    train_gat_reallocator(cfg, router, eval_insts, Path(a.out), init_checkpoint=a.init)
+    if a.arch == "mlp":
+        train_mlp_reallocator(cfg, router, eval_insts, Path(a.out), init_checkpoint=a.init)
+    else:
+        train_gat_reallocator(cfg, router, eval_insts, Path(a.out), init_checkpoint=a.init)
 
 
 if __name__ == "__main__":

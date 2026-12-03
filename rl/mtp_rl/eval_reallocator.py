@@ -11,9 +11,24 @@ import torch
 from .matsp_data import load_matsp_instance
 from .matsp_env import greedy_reallocate, precompute_initial_routes
 from .matsp_graph import build_multiview_graph
-from .reallocator_gat import load_reallocator
+from .reallocator_gat import MultiViewGATReallocator, load_reallocator as load_gat_reallocator
+from .reallocator_mlp import MLPReallocator, load_reallocator as load_mlp_reallocator
 from .routers import make_router
-from .train_reallocator import GATReallocConfig, resolve_device, rollout_gat_episode
+from .train_reallocator import (
+    GATReallocConfig,
+    resolve_device,
+    rollout_gat_episode,
+    rollout_mlp_episode,
+)
+
+
+def load_any_reallocator(path: str | Path, device: torch.device):
+    """Auto-load either MultiViewGATReallocator or MLPReallocator from checkpoint config."""
+    payload = torch.load(path, map_location=device, weights_only=True)
+    arch = str(payload.get("config", {}).get("arch", "multiview_gat")).lower()
+    if "mlp" in arch:
+        return load_mlp_reallocator(path, device)
+    return load_gat_reallocator(path, device)
 
 
 def evaluate_matsp_run(
@@ -34,23 +49,38 @@ def evaluate_matsp_run(
         inst, router, mode=mode, max_steps=max_steps,
         initial_routes=init_r, initial_lengths=init_l,
     )
-    mvg = build_multiview_graph(inst, k_local=model.k_local, k_global=model.k_global).to(device)
-    with torch.no_grad():
-        node_emb = model.encode(mvg)
-
     cfg = GATReallocConfig(mode=mode, max_steps=max_steps)
-    best_ep = rollout_gat_episode(
-        inst, mvg, node_emb, router, model, device, cfg, greedy=True,
-        initial_routes=init_r, initial_lengths=init_l,
-    )
-    greedy_rl_total = best_ep["final_total"]
-    for _ in range(samples):
-        ep = rollout_gat_episode(
-            inst, mvg, node_emb, router, model, device, cfg, greedy=False,
+
+    if isinstance(model, MLPReallocator):
+        best_ep = rollout_mlp_episode(
+            inst, router, model, device, cfg, greedy=True,
             initial_routes=init_r, initial_lengths=init_l,
         )
-        if ep["final_total"] < best_ep["final_total"]:
-            best_ep = ep
+        greedy_rl_total = best_ep["final_total"]
+        for _ in range(samples):
+            ep = rollout_mlp_episode(
+                inst, router, model, device, cfg, greedy=False,
+                initial_routes=init_r, initial_lengths=init_l,
+            )
+            if ep["final_total"] < best_ep["final_total"]:
+                best_ep = ep
+    else:
+        mvg = build_multiview_graph(inst, k_local=model.k_local, k_global=model.k_global).to(device)
+        with torch.no_grad():
+            node_emb = model.encode(mvg)
+
+        best_ep = rollout_gat_episode(
+            inst, mvg, node_emb, router, model, device, cfg, greedy=True,
+            initial_routes=init_r, initial_lengths=init_l,
+        )
+        greedy_rl_total = best_ep["final_total"]
+        for _ in range(samples):
+            ep = rollout_gat_episode(
+                inst, mvg, node_emb, router, model, device, cfg, greedy=False,
+                initial_routes=init_r, initial_lengths=init_l,
+            )
+            if ep["final_total"] < best_ep["final_total"]:
+                best_ep = ep
 
     if save:
         clusters_out = [
@@ -89,10 +119,11 @@ def main():
     a = ap.parse_args()
 
     device = resolve_device(a.device)
-    model = load_reallocator(a.model, device)
+    model = load_any_reallocator(a.model, device)
     model.eval()
     router = make_router(a.router, device=device, samples=a.router_samples)
-    print(f"loaded MultiViewGATReallocator (hidden={model.hidden}) | router={router.name} | device={device}")
+    cls_name = type(model).__name__
+    print(f"loaded {cls_name} (hidden={model.hidden}) | router={router.name} | device={device}")
     print(f"{'run':<16}{'init_FCM':>10}{'greedy_hr':>10}{'rl_best':>10}{'rl/init':>9}{'hr/init':>9}{'moves':>7}")
 
     per: dict[str, list[dict]] = {}
