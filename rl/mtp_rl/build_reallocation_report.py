@@ -1,8 +1,12 @@
 """Build publication-grade PDF report for MATSP Shared-City Reallocation (MLP & Multi-View GATv2)."""
 from __future__ import annotations
 
+import csv
+import re
+from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
 from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
@@ -24,8 +28,52 @@ from reportlab.platypus import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+RL_DIR = ROOT / "rl"
 FIG_DIR = ROOT / "results" / "MATSP_Reallocation"
 OUT_PDF = ROOT / "docs" / "MATSP_Shared_City_Reallocation_Report.pdf"
+INSTS = ["d657", "pr1002", "rl1889", "pcb3038"]
+
+
+def _parse_eval_log(path: Path) -> dict | None:
+    if not path.exists():
+        return None
+    d = defaultdict(list)
+    with open(path) as f:
+        for line in f:
+            m = re.match(r"^(\w+)/run(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)", line.strip())
+            if m:
+                inst, _, init, hr, rl, rl_r, hr_r, mv = m.groups()
+                d[inst].append((float(init), float(hr), float(rl), float(rl_r), int(mv)))
+    if not all(len(d[k]) >= 10 for k in INSTS):
+        return None
+    out = {}
+    for k in INSTS:
+        vals = [x[2] for x in d[k]]
+        hrs = [x[1] for x in d[k]]
+        out[k] = dict(
+            mean=float(np.mean(vals)),
+            min=float(np.min(vals)),
+            ratio=float(np.mean([x[3] for x in d[k]])),
+            wins=sum(1 for r, h in zip(vals, hrs) if r < h),
+            moves=float(np.mean([x[4] for x in d[k]])),
+        )
+    return out
+
+
+def _load_aco_ref() -> dict[str, dict[str, float]]:
+    out = {}
+    for key, folder, fname in [
+        ("dir_latest", "DirectionAwareProposedPheromoneTransferLatest", "results_summary_ProposedPheromoneTransfer.csv"),
+        ("dir_kopt", "DirectionAware+KOPt", "results_summary_ProposedPheromoneTransfer.csv"),
+    ]:
+        m = {}
+        with open(ROOT / "results/ACO_results" / folder / fname) as f:
+            for r in csv.DictReader(f):
+                k = r["InstanceName"].replace(".tsp", "")
+                if k in INSTS:
+                    m[k] = float(r["BestRouteLength_Mean"])
+        out[key] = m
+    return out
 
 PRIMARY = colors.HexColor("#184480")
 ACCENT = colors.HexColor("#2D73B9")
@@ -352,6 +400,50 @@ def build_pdf():
         "<b>QK-Norm Cross-Attention + Residual Skip:</b> Each candidate move <i>(c, a_from &rarr; a_to)</i> is scored via LayerNorm-stabilized dot-product attention between cluster-pair query <i>[C_from, C_to, g_emb]</i> and candidate key <i>[H_city[c], C_to &minus; C_from, m_feat]</i>, summed with a residual MLP skip connection that guarantees strong early gradient signal. Training also applies <b>8-fold dihedral coordinate symmetry augmentation</b>.",
     ], s))
 
+    story.append(Paragraph("3.3 Joint Two-Stage Pipeline &amp; Exact Mathematical Formulations", s["h2"]))
+    story.append(Paragraph(
+        "The complete MATSP solver couples two modular neural policies—an <b>Intra-Cluster Router</b> (Stage A, constructing closed "
+        "tours within each cluster) and a <b>Shared-City Reallocator</b> (Stage B, optimizing boundary ownership across all M=10 agents):",
+        s["body"],
+    ))
+    story.append(_table(
+        ["Component", "MLP Pipeline (DRL-MATSP)", "GATv2 Pipeline (GAT-MATSP)"],
+        [
+            ["Stage A: Intra-Cluster Router", "ActorCritic MLP (ppo_v2/model.pt)\n5,442 params | K=10 nearest candidates\n13-dim candidate+global features", "GATActorCritic (gat_ppo_gpu/best_model.pt)\n519,809 params | 3-layer 4-head sparse k=16 GATv2\nQK-Norm pointer attention + residual skip"],
+            ["Stage B: Shared-City Reallocator", "MLPReallocator (59,139 params)\nIndependent per-move Tanh MLP (23&rarr;128&rarr;128&rarr;1)\nDedicated STOP head &amp; Tanh critic", "MultiViewGATReallocator (1,189,764 params)\nLocal k=12 + Global k=16 GATv2 + Cluster Transformer\nQK-Norm cross-attention + residual skip + STOP/critic"],
+            ["Total Learned Parameters", "64,581 parameters (~250 KB)", "1,709,573 parameters (~6.8 MB)"],
+            ["Graph / Symmetry Handling", "Scale-free scalar features + asinh compression", "Scale-free sparse graphs + 8-fold dihedral symmetry"],
+        ],
+        [1.55 * inch, 2.50 * inch, 2.60 * inch],
+        s,
+    ))
+    story.append(_bullets([
+        "<b>FCM Shared-City Criterion:</b> With fuzzifier <i>m = 3.0</i>, membership <i>u[k, i] = (sum_j (d[k,i]/d[j,i])^(2/(m-1)))^(-1)</i>. City <i>i</i> is shared across all agents <i>k</i> satisfying <i>u[k, i] &ge; 0.8 &middot; max_j u[j, i]</i> (when &ge; 2 agents qualify).",
+        "<b>Counterfactual Removal &amp; Cheapest Insertion:</b> Removing city <i>c</i> sitting between <i>(u, v)</i> in route <i>R_from</i> saves <i>d_rem = D[u,c] + D[c,v] &minus; D[u,v]</i>. Inserting <i>c</i> into edge <i>(p, q)</i> of <i>R_to</i> costs <i>d_ins = min_(p,q) (D[p,c] + D[c,q] &minus; D[p,q])</i>. Net proxy gain is <i>d_net = d_rem &minus; d_ins</i>.",
+        "<b>Edge-Conditioned GATv2 Attention:</b> For each directed edge <i>j &rarr; i</i> in Local (k=12) or Global (k=16) views, attention logit <i>e_ij = a^T LeakyReLU(W_s h_i + W_d h_j + W_e f_ij)</i>, normalized via numerically stable segment softmax per destination city <i>i</i>, followed by residual LayerNorm + FFN.",
+        "<b>Shared-Baseline REINFORCE (Park et al. Alg. 1):</b> Generates <i>K=8</i> rollouts per instance with shared graph encoding <i>H_city</i>; normalizes episode returns <i>A_k = (R_k &minus; mean(R)) / (std(R) + eps)</i> and minimizes <i>&minus;E[A_k sum_t log pi(a_t|s_t)] &minus; c_ent H(pi)</i>.",
+        "<b>PPO with GAE &amp; Target-KL Early Stopping:</b> Computes per-step temporal-difference residuals <i>delta_t = r_t + gamma V(s_{t+1}) &minus; V(s_t)</i> and GAE advantages <i>A_t = sum_l (gamma lambda)^l delta_{t+l}</i>; updates 4 epochs with clipped surrogate <i>min(rho_t A_t, clip(rho_t, 1&minus;eps, 1+eps) A_t)</i> + Smooth-L1 critic loss, stopping early if <i>approx_kl &gt; target_kl</i>.",
+    ], s))
+
+    story.append(Paragraph("3.4 Complete Go + Python Codebase Module Implementation Map", s["h2"]))
+    story.append(_table(
+        ["Module Path", "Language", "Core Responsibility &amp; Key Exports"],
+        [
+            ["cmd/export/main.go", "Go", "Runs FCM (m=3.0, M=10) on TSPLIB instances and exports 10-run meta.json (global coords, centroids, shared_cities, memberships)."],
+            ["algorithm/sharedCitiesOperations.go", "Go", "Reference Go FCM shared-city detection (0.8*max_u) and legacy ACO direction-aware pheromone transfer / k-opt baselines."],
+            ["rl/mtp_rl/matsp_data.py", "Python", "MATSPInstance loader, vectorized Python FCM parity, 8-fold dihedral symmetry, and 4-family synthetic layout generator (mixed/clustered/grid/anisotropic)."],
+            ["rl/mtp_rl/matsp_env.py", "Python", "MATSPReallocEnv (sweep &amp; single_step modes), exact O(n) removal/cheapest-insertion updates, 16+7+6 scale-free features, and greedy_reallocate baseline."],
+            ["rl/mtp_rl/routers.py", "Python", "Pluggable ClusterRouter interface: NNRouter, TwoOptRouter, and NeuralRouter (auto-loads MLP or GATv2 checkpoints; supports --router-samples)."],
+            ["rl/mtp_rl/matsp_graph.py", "Python", "Builds sparse MultiViewGraph with Local intra-cluster k=12 and Global cross-boundary k=16 directed edges + 7-dim node &amp; 5-dim edge features."],
+            ["rl/mtp_rl/reallocator_mlp.py", "Python", "MLPReallocator (59k params): shared move scorer, mean-pooled STOP head, separate Tanh critic, checkpoint save/load."],
+            ["rl/mtp_rl/reallocator_gat.py", "Python", "MultiViewGATReallocator (1.19M params): dual sparse GATv2 encoder, ClusterSupernodeAttention, QK-Norm cross-attention scorer + residual skip."],
+            ["rl/mtp_rl/train_reallocator.py", "Python", "Unified trainer supporting --arch {mlp,gat}, --algo {ppo,reinforce}, --layout, --max-steps, --init warm-start, cosine LR, entropy annealing, best_model.pt."],
+            ["rl/mtp_rl/eval_reallocator.py", "Python", "Auto-dispatching 10-run TSPLIB evaluator supporting MLP &amp; GATv2 checkpoints, --max-steps, --samples, --router-samples, --resume caching, and JSON export."],
+        ],
+        [1.80 * inch, 0.62 * inch, 4.23 * inch],
+        s,
+    ))
+
     # ---- SECTION 4 ----
     story.append(Paragraph("4. Training Dynamics, Clustered Layouts &amp; max_steps Analysis", s["h1"]))
     story.append(_figure(
@@ -455,9 +547,86 @@ def build_pdf():
         s, max_h=3.2 * inch,
     ))
 
-    # ---- SECTION 6 ----
-    story.append(Paragraph("6. Multi-Sample Router Decoding (--router-samples), Conclusions &amp; CLI", s["h1"]))
-    story.append(Paragraph("6.1 Detailed Explanation: What Does --router-samples Do?", s["h2"]))
+    # ---- SECTION 6: DYNAMIC CONTROLLED ABLATION STUDY ----
+    story.append(Paragraph("6. Controlled One-Factor-at-a-Time Ablation Study (Layout Diversity &amp; PPO)", s["h1"]))
+    story.append(Paragraph(
+        "To cleanly separate the causal effect of <b>clustered/structured synthetic training layouts</b> (85% Gaussian/grid/anisotropic "
+        "in <i>--layout mixed</i>, trained from scratch with zero prior uniform bias) from the causal effect of switching GATv2 from "
+        "<b>REINFORCE to PPO</b>, we designed a strict one-variable-at-a-time ablation matrix evaluated across all 40 TSPLIB runs "
+        "at <i>max_steps = 80</i> (zero k-opt):",
+        s["body"],
+    ))
+
+    aco_ref = _load_aco_ref()
+    mlp_base = _parse_eval_log(RL_DIR / "checkpoints/realloc_mlp_ppo/eval.log")
+    gat_base = _parse_eval_log(RL_DIR / "checkpoints/realloc_gat_reinforce_long/eval_ms80.log")
+    mlp_mix = _parse_eval_log(RL_DIR / "checkpoints/realloc_mlp_ppo_clustered/eval_ms80.log")
+    gat_mix_reinf = _parse_eval_log(RL_DIR / "checkpoints/realloc_gat_reinforce_clustered/eval_ms80.log")
+    gat_mix_ppo = _parse_eval_log(RL_DIR / "checkpoints/realloc_gat_ppo_clustered/eval_ms80.log")
+
+    def _fmt_row(name, layout, algo, res, ref_kopt):
+        if res is None:
+            return [name, layout, algo, "Running...", "Running...", "Running...", "Running...", "Pending"]
+        avg_vs_ko = float(np.mean([(res[k]["mean"] - ref_kopt[k]) / ref_kopt[k] * 100.0 for k in INSTS]))
+        wins = sum(res[k]["wins"] for k in INSTS)
+        return [
+            name, layout, algo,
+            f"{res['d657']['mean']:,.1f}",
+            f"{res['pr1002']['mean']:,.1f}",
+            f"{res['rl1889']['mean']:,.1f}",
+            f"{res['pcb3038']['mean']:,.1f}",
+            f"{avg_vs_ko:+.2f}% ({wins}/40)",
+        ]
+
+    ablation_rows = [
+        _fmt_row("MLP Baseline (ms=40)", "Legacy", "PPO", mlp_base, aco_ref["dir_kopt"]),
+        _fmt_row("MLP + Mixed (ms=80)", "Mixed 85%", "PPO", mlp_mix, aco_ref["dir_kopt"]),
+        _fmt_row("GATv2 5k Baseline (ms=80)", "Legacy", "REINFORCE", gat_base, aco_ref["dir_kopt"]),
+        _fmt_row("GATv2 + Mixed (ms=80)", "Mixed 85%", "REINFORCE", gat_mix_reinf, aco_ref["dir_kopt"]),
+        _fmt_row("GATv2 + Mixed + PPO (ms=80)", "Mixed 85%", "PPO", gat_mix_ppo, aco_ref["dir_kopt"]),
+    ]
+    story.append(_table(
+        ["Model Variant", "Layout", "Algo", "d657 Mean", "pr1002 Mean", "rl1889 Mean", "pcb3038 Mean", "vs K-opt (Wins)"],
+        ablation_rows,
+        [1.45 * inch, 0.72 * inch, 0.68 * inch, 0.72 * inch, 0.78 * inch, 0.78 * inch, 0.76 * inch, 0.76 * inch],
+        s,
+    ))
+
+    completed_notes = []
+    if mlp_mix is not None and mlp_base is not None:
+        delta_mlp = float(np.mean([(mlp_mix[k]["mean"] - mlp_base[k]["mean"]) / mlp_base[k]["mean"] * 100.0 for k in INSTS]))
+        completed_notes.append(
+            f"<b>MLP Layout Ablation (Complete):</b> Training MLPReallocator on clustered/grid/anisotropic layouts with max_steps=60 "
+            f"(evaluated at ms=80) changed 4-instance mean tour length by <b>{delta_mlp:+.2f}%</b> vs. legacy MLP (ms=40), "
+            f"winning <b>{sum(mlp_mix[k]['wins'] for k in INSTS)}/40</b> runs vs. Greedy-Heur."
+        )
+    if gat_mix_reinf is not None and gat_base is not None:
+        delta_gl = float(np.mean([(gat_mix_reinf[k]["mean"] - gat_base[k]["mean"]) / gat_base[k]["mean"] * 100.0 for k in INSTS]))
+        completed_notes.append(
+            f"<b>GATv2 Layout-Only Ablation (Complete):</b> Holding REINFORCE fixed and switching from legacy to mixed/clustered layouts "
+            f"from scratch changed 4-instance mean tour length by <b>{delta_gl:+.2f}%</b> vs. GATv2 5k Legacy, "
+            f"winning <b>{sum(gat_mix_reinf[k]['wins'] for k in INSTS)}/40</b> runs vs. Greedy-Heur "
+            f"(rl1889: {gat_mix_reinf['rl1889']['mean']:,.1f}, {gat_mix_reinf['rl1889']['wins']}/10 wins)."
+        )
+    if gat_mix_ppo is not None and gat_mix_reinf is not None:
+        delta_gp = float(np.mean([(gat_mix_ppo[k]["mean"] - gat_mix_reinf[k]["mean"]) / gat_mix_reinf[k]["mean"] * 100.0 for k in INSTS]))
+        completed_notes.append(
+            f"<b>GATv2 PPO-Only Ablation (Complete):</b> Holding mixed/clustered layouts fixed and switching from REINFORCE to PPO "
+            f"changed 4-instance mean tour length by <b>{delta_gp:+.2f}%</b>, "
+            f"winning <b>{sum(gat_mix_ppo[k]['wins'] for k in INSTS)}/40</b> runs vs. Greedy-Heur."
+        )
+    if completed_notes:
+        story.append(_bullets(completed_notes, s))
+    else:
+        story.append(Paragraph(
+            "<i>Note: The three controlled ablation stages are currently executing sequentially on GPU; this table and Figure 6 "
+            "automatically refresh as each 40-run evaluation completes.</i>",
+            s["body"],
+        ))
+
+    # ---- SECTION 7 ----
+    story.append(Paragraph("7. Multi-Sample Router Decoding (--router-samples), Conclusions &amp; CLI", s["h1"]))
+    story.append(Paragraph("7.1 Detailed Explanation: What Does --router-samples Do?", s["h2"]))
     story.append(Paragraph(
         "Inside <b>NeuralRouter.route()</b> (<i>rl/mtp_rl/routers.py</i>), whenever a cluster of <i>n</i> cities is routed (either "
         "to compute the initial FCM tours or to re-route dirty clusters at the end of a reallocation sweep), the router runs two phases:",
@@ -469,7 +638,7 @@ def build_pdf():
         "<b>Why It Helps (Zero Retraining, Zero K-opt):</b> Greedy argmax can occasionally lock into a slightly suboptimal turn early in a cluster tour, forcing a costly closing edge later. Sampling from the policy's probability distribution explores high-probability alternative branches around ambiguous corners—keeping the solution 100% pure neural with zero k-opt. Because intra-cluster routing accounts for ~97% of total MATSP length, even a 0.3%–0.6% intra-cluster improvement translates directly into hundreds of units saved across the full map at modest inference-only cost.",
     ], s))
 
-    story.append(Paragraph("6.2 Key Conclusions &amp; Engineering Takeaways", s["h2"]))
+    story.append(Paragraph("7.2 Key Conclusions &amp; Engineering Takeaways", s["h2"]))
     story.append(_bullets([
         "<b>Pure-Neural MATSP Dominates Pure ACO:</b> Without any local search, both MLP MATSP (&minus;10.48%) and Extended GATv2 MATSP (&minus;10.46%) outperform <i>DirectionAwareProposedPheromoneTransferLatest</i> across every benchmark, with gains scaling up to <b>&minus;14.09% on pcb3038</b>.",
         "<b>Pure-Neural MATSP Beats ACO + K-opt:</b> Extended GATv2 (5k iters, max_steps=80, <b>zero k-opt</b>) beats <i>DirectionAware+K-opt</i> on <b>all 4/4 instances</b> (&minus;0.30% avg; &minus;1.01% on d657), while MLP MATSP beats it on <b>3/4 instances</b> (&minus;0.31% avg) and achieves the best single-run Min on 3/4 benchmarks.",
@@ -477,7 +646,7 @@ def build_pdf():
         "<b>Active Next Step (In Progress):</b> Fresh from-scratch <b>PPO</b> training with <b>clustered/grid/anisotropic layouts</b> (<i>--layout mixed, max_steps=60</i>) is now unified for both <i>--arch mlp</i> and <i>--arch gat</i> to eliminate uniform-random bias and unlock per-step GAE credit assignment on complex geometries like rl1889.",
     ], s))
 
-    story.append(Paragraph("6.3 Quick Reference: Unified Training &amp; Evaluation CLI", s["h2"]))
+    story.append(Paragraph("7.3 Quick Reference: Unified Training &amp; Evaluation CLI", s["h2"]))
     story.append(Paragraph(
         "# Fresh PPO + Mixed/Clustered Layout Training (MLP or GATv2, zero uniform warm-start bias)<br/>"
         "python -m mtp_rl.train_reallocator --arch mlp --algo ppo --layout mixed --max-steps 60 \\<br/>"

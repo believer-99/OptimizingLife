@@ -393,77 +393,102 @@ def _load_aco_mean(folder: str, fname: str, insts: list[str]) -> dict[str, float
     return out
 
 
-def _load_rl_mean(path: Path, insts: list[str]) -> dict[str, float]:
+def _load_rl_mean(path: Path, insts: list[str]) -> dict[str, float] | None:
+    if not path.exists():
+        return None
     d = defaultdict(list)
     with open(path) as f:
         for line in f:
             m = re.match(r"^(\w+)/run(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", line.strip())
             if m:
                 d[m.group(1)].append(float(m.group(5)))
+    if not all(len(d[k]) >= 10 for k in insts):
+        return None
     return {k: float(np.mean(d[k])) for k in insts}
 
 
 def plot_fig5_benchmark_comparison():
-    """6-way + GATv2-5k comparison bar chart normalized to DirectionAware+KOPt."""
+    """Full comparison bar chart normalized to DirectionAware+KOPt, auto-including completed ablations."""
     insts = ["d657", "pr1002", "rl1889", "pcb3038"]
     methods = [
         ("Orig ACO + SC", _load_aco_mean("OriginalPheromoneTransferWithSharedCities", "results_summary_Original.csv", insts), "#94A3B8"),
         ("ModPT + Corr tau0", _load_aco_mean("ModifiedPheromoneTransferWithCorrectedTaU0", "results_summary_ProposedPheromoneTransfer.csv", insts), "#CBD5E1"),
         ("DirAware Latest (ACO)", _load_aco_mean("DirectionAwareProposedPheromoneTransferLatest", "results_summary_ProposedPheromoneTransfer.csv", insts), "#F59E0B"),
         ("DirAware + K-opt", _load_aco_mean("DirectionAware+KOPt", "results_summary_ProposedPheromoneTransfer.csv", insts), "#DC2626"),
-        ("MLP MATSP (no k-opt)", _load_rl_mean(RL_DIR / "checkpoints/realloc_mlp_ppo/eval.log", insts), "#0284C7"),
+        ("MLP MATSP (ms=40)", _load_rl_mean(RL_DIR / "checkpoints/realloc_mlp_ppo/eval.log", insts), "#0284C7"),
         ("GATv2 1k (ms=40)", _load_rl_mean(RL_DIR / "checkpoints/realloc_gat_reinforce/eval.log", insts), "#A78BFA"),
-        ("GATv2 5k (ms=80, no k-opt)", _load_rl_mean(RL_DIR / "checkpoints/realloc_gat_reinforce_long/eval_ms80.log", insts), "#6D28D9"),
+        ("GATv2 5k (ms=80)", _load_rl_mean(RL_DIR / "checkpoints/realloc_gat_reinforce_long/eval_ms80.log", insts), "#6D28D9"),
     ]
+    # Auto-append completed controlled ablation runs if present
+    optional_runs = [
+        ("MLP Mixed-PPO (ms=80)", RL_DIR / "checkpoints/realloc_mlp_ppo_clustered/eval_ms80.log", "#0D9488"),
+        ("GATv2 Mixed-REINF (ms=80)", RL_DIR / "checkpoints/realloc_gat_reinforce_clustered/eval_ms80.log", "#9333EA"),
+        ("GATv2 Mixed-PPO (ms=80)", RL_DIR / "checkpoints/realloc_gat_ppo_clustered/eval_ms80.log", "#15803D"),
+    ]
+    extra_zoom = []
+    for label, path, col in optional_runs:
+        vals = _load_rl_mean(path, insts)
+        if vals is not None:
+            methods.append((label, vals, col))
+            extra_zoom.append((label, vals, col))
+
     ref = methods[3][1]  # DirectionAware + K-opt
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 4.7), gridspec_kw={"width_ratios": [1.55, 1.0]})
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.8, 4.9), gridspec_kw={"width_ratios": [1.55, 1.05]})
 
     x = np.arange(len(insts))
-    w = 0.115
+    n_m = len(methods)
+    w = min(0.115, 0.84 / n_m)
     for idx, (label, vals, col) in enumerate(methods):
         ratios = [vals[i] / ref[i] for i in insts]
-        offset = (idx - (len(methods) - 1) / 2) * w
-        bars = ax1.bar(x + offset, ratios, width=w * 0.94, label=label, color=col, edgecolor="#1E293B", linewidth=0.4)
-        if idx in (2, 4, 6):
+        offset = (idx - (n_m - 1) / 2) * w
+        bars = ax1.bar(x + offset, ratios, width=w * 0.92, label=label, color=col, edgecolor="#1E293B", linewidth=0.4)
+        if idx in (2, 4, n_m - 1):
             for b, r in zip(bars, ratios):
                 ax1.text(b.get_x() + b.get_width() / 2, r + 0.004, f"{r:.3f}",
-                         ha="center", va="bottom", fontsize=6.5, rotation=90, color="#1E293B", fontweight="bold")
+                         ha="center", va="bottom", fontsize=6.2, rotation=90, color="#1E293B", fontweight="bold")
 
     ax1.axhline(1.0, color="#DC2626", ls="--", lw=1.1, alpha=0.8)
     ax1.set_xticks(x)
     ax1.set_xticklabels(["d657\n(657 cities)", "pr1002\n(1,002 cities)", "rl1889\n(1,889 cities)", "pcb3038\n(3,038 cities)"], fontsize=9)
     ax1.set_ylim(0.95, 1.22)
     ax1.set_ylabel("Mean Tour Length Relative to DirAware+K-opt (1.00 = tie)", fontsize=9)
-    ax1.set_title("A. Full 7-Method Comparison Across TSPLIB Benchmarks", fontsize=10.2, fontweight="bold", color="#184480")
+    ax1.set_title(f"A. Full {n_m}-Method Comparison Across TSPLIB Benchmarks", fontsize=10.2, fontweight="bold", color="#184480")
     ax1.grid(axis="y", alpha=0.28)
-    ax1.legend(fontsize=7.3, ncol=2, loc="upper left")
+    ax1.legend(fontsize=6.9, ncol=2, loc="upper left")
 
     # Panel B: Zoomed head-to-head (% vs DirAware+K-opt)
     zoom_methods = [
         ("MLP MATSP (ms=40)", methods[4][1], "#0284C7"),
-        ("GATv2 1k (ms=40)", methods[5][1], "#A78BFA"),
         ("GATv2 5k (ms=80)", methods[6][1], "#6D28D9"),
-    ]
-    wz = 0.24
+    ] + extra_zoom
+    if not extra_zoom:
+        zoom_methods.insert(1, ("GATv2 1k (ms=40)", methods[5][1], "#A78BFA"))
+
+    n_z = len(zoom_methods)
+    wz = min(0.24, 0.80 / n_z)
+    all_pcts = []
     for idx, (label, vals, col) in enumerate(zoom_methods):
         pct = [(vals[i] - ref[i]) / ref[i] * 100.0 for i in insts]
-        offset = (idx - 1) * wz
-        bars = ax2.bar(x + offset, pct, width=wz * 0.92, label=label, color=col, edgecolor="#1E293B", linewidth=0.5)
+        all_pcts.extend(pct)
+        offset = (idx - (n_z - 1) / 2) * wz
+        bars = ax2.bar(x + offset, pct, width=wz * 0.90, label=label, color=col, edgecolor="#1E293B", linewidth=0.5)
         for b, p in zip(bars, pct):
             va = "top" if p < 0 else "bottom"
             dy = -0.04 if p < 0 else 0.03
             ax2.text(b.get_x() + b.get_width() / 2, p + dy, f"{p:+.2f}%",
-                     ha="center", va=va, fontsize=7.0, fontweight="bold", color="#1E293B")
+                     ha="center", va=va, fontsize=6.4, fontweight="bold", color="#1E293B")
 
     ax2.axhline(0.0, color="#DC2626", ls="--", lw=1.2, label="DirAware + K-opt (0.00%)")
     ax2.set_xticks(x)
     ax2.set_xticklabels(insts, fontsize=9)
-    ax2.set_ylim(-1.35, 0.55)
+    lo_y = min(min(all_pcts) - 0.35, -1.35)
+    hi_y = max(max(all_pcts) + 0.30, 0.55)
+    ax2.set_ylim(lo_y, hi_y)
     ax2.set_ylabel("% Difference vs. DirAware + K-opt (negative = better)", fontsize=9)
     ax2.set_title("B. Zoom: Pure Neural MATSP vs. DirAware + K-opt", fontsize=10.2, fontweight="bold", color="#184480")
     ax2.grid(axis="y", alpha=0.28)
-    ax2.legend(fontsize=7.6, loc="lower right")
+    ax2.legend(fontsize=7.0, loc="lower right")
 
     fig.suptitle("Pure-Neural MATSP Reallocation (No K-opt) Matches & Beats ACO + Direction-Aware + K-opt",
                  fontsize=11.6, fontweight="bold", color="#0F172A", y=1.02)
