@@ -1,0 +1,182 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.85in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{tcolorbox}
+\usepackage{enumitem}
+
+\definecolor{primary}{RGB}{24, 68, 128}
+\definecolor{accent}{RGB}{45, 115, 185}
+\definecolor{codebg}{RGB}{246, 248, 250}
+\definecolor{notebox}{RGB}{238, 245, 255}
+\definecolor{warnbox}{RGB}{255, 248, 235}
+\definecolor{warnframe}{RGB}{204, 132, 0}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=primary,
+  urlcolor=accent,
+  citecolor=primary,
+  pdftitle={Learned Shared-City Reallocation for MATSP: MLP and Multi-View GATv2 Technical Report},
+  pdfauthor={MTP Project Report}
+}
+
+\lstset{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\small,
+  frame=single,
+  rulecolor=\color{black!15},
+  breaklines=true,
+  columns=fullflexible
+}
+
+\newtcolorbox{callout}[1]{
+  colback=notebox,
+  colframe=accent,
+  title=\textbf{#1},
+  fonttitle=\small,
+  boxrule=0.6pt,
+  arc=3pt
+}
+
+\newtcolorbox{insightbox}[1]{
+  colback=warnbox,
+  colframe=warnframe,
+  title=\textbf{#1},
+  fonttitle=\small,
+  boxrule=0.6pt,
+  arc=3pt
+}
+
+\title{\vspace{-0.8cm}\textbf{\Large Learned Shared-City Reallocation for Multi-Agent TSP (MATSP)}\\[0.35em]
+\large Complete Architecture, Workflow, and Benchmark Report: Comparing MLP PPO, Multi-View GATv2, and Direction-Aware ACO Pipelines}
+\author{MTP Project --- Branches \texttt{DRL-MATSP} \& \texttt{GAT-MATSP} (Go FCM + PyTorch RL)}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+This report presents the end-to-end formulation, neural architectures, training workflow, and comprehensive experimental evaluation of \textbf{learned shared-city reallocation} for the Multi-Agent Traveling Salesperson Problem (MATSP). Extending our earlier fixed-cluster intra-cluster routing frameworks (\texttt{DRL} and \texttt{GAT}), we introduce a modular Markov Decision Process (\texttt{MATSPReallocEnv}) that operates on Fuzzy C-Means (FCM) cluster boundaries ($u \ge 0.8 u_{\max}$) and dynamically reassigns boundary cities between $M=10$ agents before finalizing modified clusters with a pluggable neural router---with \textbf{zero k-opt or 2-opt local search}. We design, implement, and compare two policy backbones: (1) a compact \textbf{MLPReallocator} ($59{,}139$ parameters, trained with PPO) over scale-free counterfactual features, and (2) a \textbf{Multi-View GATv2 Reallocator} ($1{,}189{,}764$ parameters, inspired by Park et al., IEEE RA-L 2026) combining dual local/global sparse GATv2 city encoders, Cluster Supernode Self-Attention across all 10 agents, and a QK-Norm Cross-Attention move scorer with residual skip stabilization. Evaluated zero-shot across 40 exported TSPLIB benchmark runs (\texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, \texttt{pcb3038}), both pure-neural pipelines outperform \texttt{DirectionAwareProposedPheromoneTransferLatest} by \textbf{$-10.48\%$} (MLP) and \textbf{$-10.46\%$} (Extended GATv2, 5k iters, \texttt{max\_steps}=80). Remarkably, even without k-opt, \textbf{Extended GATv2 MATSP beats \texttt{DirectionAware+K-opt} on all 4 out of 4 benchmarks} ($-0.30\%$ mean improvement, up to $-1.01\%$ on \texttt{d657}), while \textbf{MLP MATSP} leads on 3 of 4 benchmarks ($-0.31\%$ mean). We also analyze the impact of \texttt{max\_steps}, synthetic layout diversity (Gaussian, grid-block, and anisotropic distributions), and multi-sample intra-cluster decoding (\texttt{--router-samples}).
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction: Beyond Fixed-Cluster MATSP Routing}
+In our earlier fixed-cluster routing studies (\texttt{DRL} and \texttt{GAT}), each TSPLIB instance ($N \in [657, 3038]$) was partitioned once by Fuzzy C-Means (FCM, fuzzifier $m=3.0$) into $M=10$ geographic clusters, and each agent routed its assigned cities independently. While neural routers cut intra-cluster tour length by $9\%$--$12\%$ over Nearest-Neighbor and matched or beat ACO+2-opt, \textbf{cluster boundaries remained frozen}.
+
+\subsection{Why Shared Boundary Cities Matter}
+FCM assigns every city $i$ a continuous membership vector $u_{k,i} \in [0,1]$ across agents $k \in \{0,\dots,M-1\}$. Hard centroid assignment places $i$ in cluster $k^* = \arg\max_k u_{k,i}$, which minimizes squared Euclidean distance to cluster centroids---not closed TSP tour length. Cities lying near Voronoi boundaries satisfy
+\begin{equation}
+  u_{k,i} \;\ge\; 0.8 \cdot \max_{j} u_{j,i}, \qquad \text{with at least two eligible agents } k.
+\end{equation}
+Across our 40 benchmark runs, there are $111$--$145$ shared boundary cities on \texttt{d657}, $124$--$189$ on \texttt{pr1002}, $322$--$381$ on \texttt{rl1889}, and $530$--$599$ on \texttt{pcb3038}. Reassigning even $20$--$80$ boundary cities eliminates elongated detours across cluster seams and yields an additional \textbf{$1.2\%$--$3.0\%$ reduction} in total MATSP cost without touching any local-search heuristic.
+
+\section{End-to-End System Workflow and Reallocation MDP}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/MATSP_Reallocation/fig1_system_workflow.png}
+  \caption{End-to-end MATSP shared-city reallocation workflow spanning Go FCM export, pluggable neural routing, sequential boundary reallocation sweeps, and single-pass dirty-cluster finalization.}
+\end{figure}
+
+\subsection{Sequential Reallocation MDP (\texttt{matsp\_env.py})}
+Starting from initial neural tours $\{R_0^{(0)}, \dots, R_{M-1}^{(0)}\}$ with total cost $L_{\text{init}} = \sum_{m=0}^{M-1} L(R_m^{(0)})$, the environment executes up to \texttt{max\_steps} boundary moves:
+\begin{itemize}[nosep]
+  \item \textbf{Action Space:} Action $0$ is \texttt{STOP}. Actions $1 \dots P$ correspond to valid moves $(c, a_{\text{from}} \to a_{\text{to}})$ for unmoved shared cities $c$ where $|R_{a_{\text{from}}}| > 3$ and $a_{\text{to}}$ is an eligible FCM agent.
+  \item \textbf{Fast Proxy Transition (\texttt{sweep} mode):} Choosing move $(c, a_{\text{from}} \to a_{\text{to}})$ removes $c$ from $R_{a_{\text{from}}}$ (exact saving $\Delta_{\text{rem}}$) and inserts $c$ at the cheapest edge in $R_{a_{\text{to}}}$ (cost $\Delta_{\text{ins}}$) in $O(n)$ time. Both clusters are marked \emph{dirty} and $c$ is locked as moved.
+  \item \textbf{Exact Terminal Re-Routing:} When the policy emits \texttt{STOP} or $t = \texttt{max\_steps}$, every dirty cluster is re-routed once by the true neural router (\texttt{ppo\_v2} or \texttt{gat\_ppo\_gpu}), and the exact difference between proxy length and true neural tour length is added to the terminal reward.
+  \item \textbf{Greedy-Heur Baseline (\texttt{greedy\_reallocate}):} Uses the exact same neural router and sweep environment, greedily picking $\arg\max_p (\Delta_{\text{rem},p} - \Delta_{\text{ins},p})$ while positive (zero ACO, zero pheromone transfer, zero k-opt).
+\end{itemize}
+
+\section{Core Architectures: MLPReallocator vs.\ Multi-View GATv2}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/MATSP_Reallocation/fig2_architectures_mlp_vs_gatv2.png}
+  \caption{Side-by-side comparison of the compact \texttt{MLPReallocator} ($59{,}139$ parameters) and the \texttt{MultiViewGATReallocator} ($1{,}189{,}764$ parameters).}
+\end{figure}
+
+\subsection{Scale-Free Feature Representation}
+Both policies receive $16$ scale-free candidate move features (normalized by mean nearest-neighbor scale $s$ and mean tour length $\bar{L}$): $\Delta_{\text{rem}}/s$, $\Delta_{\text{ins}}/s$, $\Delta_{\text{net}}/s$, $\Delta_{\text{net}}/\bar{L}$, source/target tour length ratios, load imbalance, cluster size ratios, makespan delta, std-dev delta, bottleneck indicator, FCM membership ratio $u_{\text{to}}/u_{\text{from}}$, centroid distance gain, and nearest-neighbor distance gain; plus $7$ global state features (current ratio $L/L_{\text{init}}$, makespan ratio, Jain fairness, moved fraction, step-budget fraction $t/\texttt{max\_steps}$, best positive delta, remaining move count). All continuous inputs pass through $\operatorname{asinh}(\cdot)$ outlier compression.
+
+\subsection{Multi-View GATv2 Enhancements (\texttt{reallocator\_gat.py})}
+To overcome the MLP's inability to see multi-hop cluster geometry, \texttt{MultiViewGATReallocator} encodes the $N$-city graph \emph{once per episode} with two parallel 3-layer, 4-head sparse GATv2 branches:
+\begin{enumerate}[nosep]
+  \item \textbf{Local Intra-Cluster View ($k_{\text{local}}=12$):} Edges connect each city only to neighbors within the same cluster, capturing local tour contours and bottlenecks.
+  \item \textbf{Global Cross-Boundary View ($k_{\text{global}}=16$):} Edges connect across cluster boundaries, exposing seam topology and alternative bridges.
+  \item \textbf{Per-Layer Fusion + Cluster Supernode Self-Attention:} Local and global representations are fused with residual LayerNorm at every layer. At each reallocation step $t$, city embeddings are pooled per cluster, concatenated with $6$ dynamic cluster features, and passed through a 2-layer Transformer across the $M=10$ agent supernodes.
+  \item \textbf{QK-Norm Cross-Attention + Residual Skip:} Move logits combine normalized cross-attention between cluster-pair queries and city/move keys with a residual MLP skip connection that stabilizes early training gradients, plus a dedicated STOP head and detached Tanh critic.
+\end{enumerate}
+
+\section{Training Dynamics, Synthetic Layout Diversity, and \texttt{max\_steps}}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/MATSP_Reallocation/fig3_synthetic_layouts.png}
+  \caption{Four synthetic coordinate geometries implemented in \texttt{matsp\_data.py} (\texttt{--layout mixed/clustered}) to eliminate uniform-random bias and mirror real TSPLIB distributions (\texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, \texttt{pcb3038}).}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/MATSP_Reallocation/fig4_training_curves.png}
+  \caption{Training progression comparing MLP PPO (1k iters) against GATv2 Shared-Baseline REINFORCE (1k initial + 4k extended warm-start with \texttt{max\_steps}=60).}
+\end{figure}
+
+\subsection{How \texttt{max\_steps} Governs Reallocation Performance}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/MATSP_Reallocation/fig6_max_steps_ablation.png}
+  \caption{Empirical ablation of \texttt{max\_steps} $\in \{40, 80, 120, 200\}$ on \texttt{run1} of all four TSPLIB benchmarks, annotated with executed moves.}
+\end{figure}
+Our ablation reveals four mechanisms: (1) \textbf{Truncation on large graphs}: \texttt{pcb3038} has $\sim 564$ shared cities, so capping at $40$ cuts off profitable moves (MLP drops from $149{,}551 \to 149{,}186$ when uncapped to $120$--$200$). (2) \textbf{Proxy drift}: cheapest insertion drifts from true neural routing if too many moves accumulate without re-routing. (3) \textbf{OOD budget feature}: shifting $t/\texttt{max\_steps}$ far beyond training causes MLP on \texttt{pr1002} to over-move ($17 \to 36$ moves, $+415$ worse). (4) \textbf{Credit assignment}: training with \texttt{max\_steps}=60 and switching to PPO with GAE balances long-horizon chains against gradient variance.
+
+\section{Experimental Results: Full 7-Method Comparison}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/MATSP_Reallocation/fig5_benchmark_comparison_6way.png}
+  \caption{Complete 7-method comparison normalized to \texttt{DirectionAware+K-opt} across all four TSPLIB benchmarks.}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Mean Total Tour Length across TSPLIB Benchmarks (10 agents; lower is better; bold = best).}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Instance & Orig ACO+SC & ModPT $\tau_0$ & DirAware & DirAware+Kopt & MLP (ms=40) & GATv2 1k & \textbf{GATv2 5k (ms=80)} \\
+\midrule
+\texttt{d657}    & 56,167.4  & 58,248.7  & 57,775.4  & 53,494.3  & \textbf{52,917.0}  & 53,205.7  & 52,955.4 \\
+\texttt{pr1002}  & 297,533.8 & 314,491.0 & 311,470.1 & 283,141.8 & 283,380.1          & 283,888.4 & \textbf{282,973.3} \\
+\texttt{rl1889}  & 378,253.9 & 393,495.5 & 394,402.9 & 354,096.4 & \textbf{353,468.3} & 354,443.0 & 353,824.8 \\
+\texttt{pcb3038} & 170,170.3 & 171,926.5 & 173,796.6 & 149,408.7 & \textbf{149,300.2} & 149,843.5 & 149,327.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{../results/MATSP_Reallocation/fig7_d657_before_after_reallocation.png}
+  \caption{Spatial visualization on \texttt{d657/run1} before and after Extended GATv2 shared-city reallocation ($54{,}248 \to 52{,}859$, $-2.56\%$, $31$ boundary cities reassigned).}
+\end{figure}
+
+\section{Multi-Sample Router Decoding (\texttt{--router-samples}) and Conclusions}
+\subsection{What \texttt{--router-samples} Does}
+Inside \texttt{NeuralRouter.route} (\texttt{rl/mtp\_rl/routers.py}), every cluster is first decoded greedily from all $n$ starting cities ($\arg\max$ logits). When \texttt{--router-samples $S > 0$} is enabled, the router executes $S$ additional parallel stochastic rollouts ($a_t \sim \operatorname{Categorical}(\text{logits})$) from random starts and keeps the shortest closed tour found across all $n + S$ candidates. Because intra-cluster routing accounts for $\sim 97\%$ of total MATSP length, multi-sample neural decoding yields a pure-neural, zero-retraining boost at evaluation time with zero k-opt.
+
+\subsection{Summary of Findings}
+\begin{enumerate}[nosep]
+  \item \textbf{Decisive win over pure ACO:} Both MLP MATSP ($-10.48\%$) and Extended GATv2 MATSP ($-10.46\%$) crush \texttt{DirectionAwareProposedPheromoneTransferLatest} across all scales, widening to $-14\%$ on \texttt{pcb3038}.
+  \item \textbf{Pure neural beats ACO + K-opt:} Without any local search, Extended GATv2 (5k iters, \texttt{max\_steps}=80) beats \texttt{DirectionAware+K-opt} on \textbf{4/4 instances} ($-0.30\%$ avg), and MLP MATSP wins \textbf{3/4} ($-0.31\%$ avg).
+  \item \textbf{Extended training closes the GATv2 capacity gap:} Scaling GATv2 from 1k to 5k iterations raised its win rate against \texttt{greedy\_hr} from $20/40 \to 29/40$ (matching MLP) and improved every instance ($-0.33\%$ avg).
+  \item \textbf{Next Frontier (Running):} Training both MLP and GATv2 \emph{from scratch} with \textbf{PPO} and \textbf{clustered/grid/anisotropic layouts} (\texttt{--layout mixed}, \texttt{max\_steps}=60) eliminates uniform-random bias and gives GATv2 per-step GAE credit assignment.
+\end{enumerate}
+
+\end{document}
