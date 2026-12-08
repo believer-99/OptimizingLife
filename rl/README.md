@@ -37,3 +37,12 @@ Fast proxy training (`--router nn`) or PPO (`--algo ppo`) or Option 1 (`--mode s
     python -m mtp_rl.eval_reallocator --model checkpoints/realloc_gat_reinforce/best_model.pt \
       --router checkpoints/gat_ppo_gpu/best_model.pt --data data_matsp \
       --samples 8 --save routes_realloc_gat.json
+
+## Scripts & Report Generation (`rl/scripts/`)
+All standalone plotting, PDF report building, and adaptive ablation scripts live in `rl/scripts/` (separate from the core `mtp_rl/` package and `tests/`):
+- `python scripts/plot.py` — Stage 1 intra-cluster DRL plots
+- `python scripts/plot_reallocation.py` — Stage 2 MATSP reallocation figures
+- `python scripts/build_reallocation_report.py` — Rebuild `docs/MATSP_Shared_City_Reallocation_Report.pdf`
+- `python scripts/plot_complete_deepdive.py` & `python scripts/build_complete_deepdive_pdf.py` — Rebuild `docs/MATSP_Complete_Technical_DeepDive.pdf`
+- `scripts/run_overnight_ablations.sh` — Run `scripts/adaptive_runner.py` for adaptive controlled ablations
+

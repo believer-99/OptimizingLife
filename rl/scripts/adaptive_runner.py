@@ -9,8 +9,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-REPO = Path("/home/ashutosh/code/OptimizingLife")
+REPO = Path(__file__).resolve().parents[2]
 RL_DIR = REPO / "rl"
+SCRIPTS_DIR = Path(__file__).resolve().parent
 PY = str(RL_DIR / ".venv/bin/python")
 MIN_IMPROVEMENT = 3e-4  # 0.03% improvement threshold to justify another +500 iters
 
@@ -156,8 +157,8 @@ def eval_and_update_report(
     run_cmd(cmd, cwd=RL_DIR, log_path=eval_log)
 
     log_msg(f"Regenerating all plots and PDF report after {tag}...")
-    run_cmd([PY, "-u", "-m", "mtp_rl.plot_reallocation"], cwd=RL_DIR)
-    run_cmd([PY, "-u", "-m", "mtp_rl.build_reallocation_report"], cwd=RL_DIR)
+    run_cmd([PY, "-u", str(SCRIPTS_DIR / "plot_reallocation.py")], cwd=RL_DIR)
+    run_cmd([PY, "-u", str(SCRIPTS_DIR / "build_reallocation_report.py")], cwd=RL_DIR)
 
     subprocess.run(
         ["git", "add", "results/MATSP_Reallocation", "docs/MATSP_Shared_City_Reallocation_Report.pdf"],

@@ -4,16 +4,19 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .baselines import nn_lengths
-from .data import load_instance
-from .env import TSPEnv
+from mtp_rl.baselines import nn_lengths
+from mtp_rl.data import load_instance
+from mtp_rl.env import TSPEnv
 
 
 def _read_log(path: Path) -> dict[str, np.ndarray]:

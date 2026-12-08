@@ -4,8 +4,11 @@ from __future__ import annotations
 import csv
 import json
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import matplotlib
 matplotlib.use("Agg")
@@ -14,9 +17,9 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 import numpy as np
 
-from .matsp_data import load_matsp_instance, random_matsp_instance
-from .matsp_env import precompute_initial_routes
-from .routers import make_router
+from mtp_rl.matsp_data import load_matsp_instance, random_matsp_instance
+from mtp_rl.matsp_env import precompute_initial_routes
+from mtp_rl.routers import make_router
 
 
 ROOT = Path(__file__).resolve().parents[2]
