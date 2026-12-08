@@ -1,0 +1,34 @@
+% Lightweight local fallback when texlive-science (algorithm/algpseudocode) is not installed.
+% On Overleaf or full TeX Live installations, standard algorithm + algpseudocode are loaded instead.
+\makeatletter
+\floatstyle{ruled}
+\newfloat{algorithm}{H}{loa}
+\floatname{algorithm}{Algorithm}
+\newcounter{algline}
+\newlength{\algindent}
+\newcommand{\alg@prefix}{\stepcounter{algline}\par\noindent\makebox[1.8em][r]{\scriptsize\thealgline:\ }\hspace{\algindent}}
+\newcommand{\alg@Require}{\par\noindent\textbf{Require:}\ }
+\newcommand{\alg@For}[1]{\alg@prefix\textbf{for} #1 \textbf{do}\addtolength{\algindent}{1.4em}}
+\newcommand{\alg@ForAll}[1]{\alg@prefix\textbf{for all} #1 \textbf{do}\addtolength{\algindent}{1.4em}}
+\newcommand{\alg@EndFor}{\addtolength{\algindent}{-1.4em}\alg@prefix\textbf{end for}}
+\newcommand{\alg@If}[1]{\alg@prefix\textbf{if} #1 \textbf{then}\addtolength{\algindent}{1.4em}}
+\newcommand{\alg@Else}{\addtolength{\algindent}{-1.4em}\alg@prefix\textbf{else}\addtolength{\algindent}{1.4em}}
+\newcommand{\alg@EndIf}{\addtolength{\algindent}{-1.4em}\alg@prefix\textbf{end if}}
+\newcommand{\alg@Comment}[1]{\hfill$\triangleright$ \textit{#1}}
+\newenvironment{algorithmic}[1][1]{%
+  \setcounter{algline}{0}%
+  \setlength{\algindent}{0pt}%
+  \begingroup\singlespacing\small%
+  \let\Require\alg@Require
+  \let\State\alg@prefix
+  \let\For\alg@For
+  \let\ForAll\alg@ForAll
+  \let\EndFor\alg@EndFor
+  \let\If\alg@If
+  \let\Else\alg@Else
+  \let\EndIf\alg@EndIf
+  \let\Comment\alg@Comment
+}{%
+  \par\endgroup%
+}
+\makeatother

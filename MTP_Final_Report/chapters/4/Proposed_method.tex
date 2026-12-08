@@ -1,0 +1,432 @@
+\section[Summary of Previous Work: Hierarchical ACS]{Summary of Previous Work: Hierarchical Master--Slave ACS and Distance-Aware Pheromone Transfer}\label{sec:previous-work-summary}
+\noindent To establish continuity with the preceding mid-semester evaluation, this section briefly summarizes the baseline hierarchical Ant Colony System (ACS) framework on which the subsequent methodological stages are built. In that framework, an input MATSP instance is first partitioned into $m$ agent clusters using Fuzzy C-Means (FCM) with fuzzifier $m_{\mathrm{fcm}}=3.0$, and shared boundary cities are identified using Equation~\eqref{eq:shared-boundary-rule}. A master process oversees global solution quality while each slave agent $k \in \{1,\ldots,m\}$ independently runs ACS \cite{dorigo1997acs} over its currently allocated city set $ac_k(t)$ using its own pheromone matrix $[\tau_k(t)]$ and heuristic matrix $\eta_k(i,j) = 1/d_{i,j}$.
+
+\noindent At each ACS step, an ant at city $i$ chooses the next unvisited city $j \in J_i$ via the pseudo-random proportional rule: with probability $q_0$, it exploits $j = \arg\max_{u\in J_i}\{\tau_k(i,u)[\eta_k(i,u)]^\beta\}$, and otherwise samples $j$ with probability proportional to $\tau_k(i,j)[\eta_k(i,j)]^\beta$. Traversed edges undergo local evaporation $\tau_k(i,j) \leftarrow (1-\phi)\tau_k(i,j) + \phi\tau_0$ to preserve search diversity, while the best-so-far tour $x_k^{bs}$ of length $L_{bs}$ receives global reinforcement $\tau_k(i,j) \leftarrow (1-\rho)\tau_k(i,j) + \rho/L_{bs}$.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.96\textwidth,height=0.45\textheight,keepaspectratio]{prism-uploads/TSP Agent Transfer Pipeline-2026-10-06-073435.png}
+    \caption{Overview of the preceding hierarchical master--slave ACS architecture separating local intra-agent ACS optimization from master-controlled shared-city reallocation and pheromone transfer.}
+    \label{fig:master-slave-acs-pipeline}
+\end{figure}
+
+\noindent Whenever the global route length $L_G(t) = \sum_{k=1}^{m} L_k(t)$ stalled, the master evaluated every feasible shared-city transfer $(c, A_{\mathrm{curr}} \to A_{\mathrm{new}})$ using exact removal length $L'_{\mathrm{curr}}(c)$ and cheapest-insertion length $L'_{\mathrm{new}}(c)$, accepting the single most profitable transfer satisfying:
+
+\begin{equation}
+\Delta_{\mathrm{curr}} = L_{\mathrm{curr}} - L'_{\mathrm{curr}}(c) \;>\; \Delta_{\mathrm{new}} = L'_{\mathrm{new}}(c) - L_{\mathrm{new}}.
+\label{eq:transfer-gain-recap}
+\end{equation}
+\addequationtolist{Profitable shared-city transfer condition based on removal gain and insertion cost}
+
+\noindent From these cost changes, adaptive transfer weights were defined as:
+
+\begin{equation}
+W_{\mathrm{curr}} = \frac{\Delta_{\mathrm{curr}}}{\Delta_{\mathrm{curr}} + \Delta_{\mathrm{new}}}, \qquad
+W_{\mathrm{new}} = \frac{\Delta_{\mathrm{new}}}{\Delta_{\mathrm{curr}} + \Delta_{\mathrm{new}}}, \qquad
+W_{\mathrm{curr}} + W_{\mathrm{new}} = 1.
+\label{eq:adaptive-transfer-weights}
+\end{equation}
+\addequationtolist{Adaptive gain-based weights for explicit pheromone transfer}
+
+\noindent To transfer search knowledge spatially rather than arbitrarily copying matrix entries, the mid-semester \emph{Distance-Aware Pheromone Transfer} extracted proximity-ordered neighbor lists from pre-indexed min heaps (with lazy deletion for unallocated cities), grouped unequal lists via max-gap virtual distance clustering, and blended corresponding pheromone entries using $(W_{\mathrm{curr}}, W_{\mathrm{new}})$ followed by greedy best-route reinforcement on the receiving agent. This configuration (\texttt{MasterSlaveModifiedPheromoneTransfer}) represented the strongest result of the previous evaluation.
+
+\section{Direction-Aware Pheromone Transfer}\label{sec:direction-aware-pt}
+\subsection{Context and Motivation}
+\noindent While the mid-semester distance-aware pheromone transfer preserved scalar radial proximity around the transferred city $c$, post-evaluation analysis uncovered a subtle structural flaw: \emph{it treated edges incident to $c$ as orientation-agnostic}. In a closed TSP tour, each city $c$ separates neighboring cities along the traversal sequence into predecessors appearing \emph{before} $c$ (associated with incoming edges $(u,c)$) and successors appearing \emph{after} $c$ (associated with outgoing edges $(c,v)$). When proximity-ranked neighbors $(c_{\mathrm{curr}}, c_{\mathrm{new}})$ happened to lie on opposite sides of $c$ in the donor and receiver tours, blind symmetric blending transferred strong outgoing donor pheromone $\tau_{\mathrm{curr}}(c, c_{\mathrm{curr}})$ onto an outgoing receiver edge $\tau_{\mathrm{new}}(c, c_{\mathrm{new}})$ that actually played the topological role of an incoming approach edge---introducing directional noise into the receiving agent's search. Furthermore, waiting strictly for multi-iteration global stalls delayed beneficial boundary adjustments during early search phases.
+
+\subsection{Directional Partitioning and Orientation-Aligned Exchange}
+\noindent To preserve edge traversal orientation during knowledge transfer, we implemented \emph{Direction-Aware Pheromone Transfer} (\texttt{algorithm/sharedCitiesOperations.go}). Prior to removing $c$ from the donor agent's best route $R_{\mathrm{curr}}$ and immediately after inserting $c$ into its cheapest position in the receiver's route $R'_{\mathrm{new}}$, every other city in each tour is assigned a binary directional tag relative to $c$:
+
+\begin{equation}
+\mathrm{dir}_{\mathrm{curr}}(u) =
+\begin{cases}
+0, & \text{if } u \text{ precedes } c \text{ in } R_{\mathrm{curr}},\\
+1, & \text{if } u \text{ succeeds } c \text{ in } R_{\mathrm{curr}},
+\end{cases}
+\qquad
+\mathrm{dir}_{\mathrm{new}}(v) =
+\begin{cases}
+0, & \text{if } v \text{ precedes } c \text{ in } R'_{\mathrm{new}},\\
+1, & \text{if } v \text{ succeeds } c \text{ in } R'_{\mathrm{new}}.
+\end{cases}
+\label{eq:directional-tags}
+\end{equation}
+\addequationtolist{Directional partitioning of donor and receiver tours around a shared city}
+
+\noindent Proximity-ordered neighbor lists $\mathcal{N}_{\mathrm{curr}}(c)$ and $\mathcal{N}_{\mathrm{new}}(c)$ are extracted from cloned distance min heaps using lazy deletion of unallocated cities. Whenever $|\mathcal{N}_{\mathrm{curr}}(c)| \neq |\mathcal{N}_{\mathrm{new}}(c)|$, the longer list is partitioned by \textsc{ClusterByDistance} into $K = \min(|\mathcal{N}_{\mathrm{curr}}|, |\mathcal{N}_{\mathrm{new}}|)$ contiguous \emph{Virtual Distance Clusters} by cutting at the $K-1$ largest consecutive distance gaps $\delta_i = d_{i+1} - d_i$. Each mapped pair $(u, v) = (c_{\mathrm{curr}}, c_{\mathrm{new}})$ is then exchanged according to two orientation-preserving cases:
+
+\begin{itemize}
+    \item \textbf{Case 1: Same Orientation ($\mathrm{dir}_{\mathrm{curr}}(u) = \mathrm{dir}_{\mathrm{new}}(v)$).} Forward-to-forward and reverse-to-reverse trails are aligned directly:
+    \begin{equation}
+    \begin{aligned}
+    \tau_{\mathrm{new}}^{+}(c,v) &= W_{\mathrm{new}}\,\tau_{\mathrm{new}}^{-}(c,v) + W_{\mathrm{curr}}\,\tau_{\mathrm{curr}}^{-}(c,u),\\
+    \tau_{\mathrm{new}}^{+}(v,c) &= W_{\mathrm{new}}\,\tau_{\mathrm{new}}^{-}(v,c) + W_{\mathrm{curr}}\,\tau_{\mathrm{curr}}^{-}(u,c),\\
+    \tau_{\mathrm{curr}}^{+}(c,u) &= W_{\mathrm{new}}\,\tau_{\mathrm{curr}}^{-}(c,u) + W_{\mathrm{curr}}\,\tau_{\mathrm{new}}^{-}(c,v),\\
+    \tau_{\mathrm{curr}}^{+}(u,c) &= W_{\mathrm{new}}\,\tau_{\mathrm{curr}}^{-}(u,c) + W_{\mathrm{curr}}\,\tau_{\mathrm{new}}^{-}(v,c).
+    \end{aligned}
+    \label{eq:diraware-same}
+    \end{equation}
+    \addequationtolist{Direction-aware pheromone update for same-orientation city pairs}
+
+    \item \textbf{Case 2: Opposite Orientation ($\mathrm{dir}_{\mathrm{curr}}(u) \neq \mathrm{dir}_{\mathrm{new}}(v)$).} Directed edges are cross-mapped so that an outgoing donor trail reinforces an incoming receiver trail (and vice versa), preserving traversal continuity:
+    \begin{equation}
+    \begin{aligned}
+    \tau_{\mathrm{new}}^{+}(v,c) &= W_{\mathrm{new}}\,\tau_{\mathrm{new}}^{-}(v,c) + W_{\mathrm{curr}}\,\tau_{\mathrm{curr}}^{-}(c,u),\\
+    \tau_{\mathrm{new}}^{+}(c,v) &= W_{\mathrm{new}}\,\tau_{\mathrm{new}}^{-}(c,v) + W_{\mathrm{curr}}\,\tau_{\mathrm{curr}}^{-}(u,c),\\
+    \tau_{\mathrm{curr}}^{+}(c,u) &= W_{\mathrm{new}}\,\tau_{\mathrm{curr}}^{-}(c,u) + W_{\mathrm{curr}}\,\tau_{\mathrm{new}}^{-}(v,c),\\
+    \tau_{\mathrm{curr}}^{+}(u,c) &= W_{\mathrm{new}}\,\tau_{\mathrm{curr}}^{-}(u,c) + W_{\mathrm{curr}}\,\tau_{\mathrm{new}}^{-}(c,v).
+    \end{aligned}
+    \label{eq:diraware-opposite}
+    \end{equation}
+    \addequationtolist{Direction-aware pheromone cross-mapping for opposite-orientation city pairs}
+\end{itemize}
+
+\noindent Immediately after the exchange, greedy reinforcement adds $\Delta\tau = \rho / L'_{\mathrm{new}}(c)$ along every edge of the receiver's updated tour $R'_{\mathrm{new}}$, and the distance index is updated by inserting $c$ into all distance heaps of $A_{\mathrm{new}}$. Figure~\ref{fig:direction-aware-pt} and Algorithm~\ref{alg:direction-aware-pt} summarize the complete procedure.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_direction_aware_pt.png}
+    \caption{Direction-Aware Pheromone Transfer mechanism illustrating pre-city ($\mathrm{dir}=0$) and post-city ($\mathrm{dir}=1$) route partitioning and the two orientation-aligned exchange cases.}
+    \label{fig:direction-aware-pt}
+\end{figure}
+
+\begin{algorithm}[H]
+\small
+\caption{Direction-Aware Explicit Pheromone Transfer}
+\label{alg:direction-aware-pt}
+\begin{algorithmic}[1]
+\Require Distance index $\mathcal{D}$, donor $A_{\mathrm{curr}}$, receiver $A_{\mathrm{new}}$, shared city $c$, weights $(W_{\mathrm{curr}}, W_{\mathrm{new}})$
+\State Compute directional maps $\mathrm{dir}_{\mathrm{curr}}$ on $R_{\mathrm{curr}}$ and $\mathrm{dir}_{\mathrm{new}}$ on $R'_{\mathrm{new}}$ using Eq.~\eqref{eq:directional-tags}
+\State Mark $\mathcal{D}.\mathrm{Allocated}[A_{\mathrm{curr}}][c] \gets \mathrm{false}$
+\State Extract proximity-sorted lists $N_{\mathrm{curr}}, N_{\mathrm{new}}$ via lazy-deleted min-heap clones
+\State Align unequal list lengths into Virtual Distance Clusters using max-gap splitting
+\ForAll{mapped proximity pairs $(u, v)$ with $u \in N_{\mathrm{curr}}, v \in N_{\mathrm{new}}$}
+    \If{$\mathrm{dir}_{\mathrm{curr}}(u) = \mathrm{dir}_{\mathrm{new}}(v)$}
+        \State Apply same-orientation weighted pheromone exchange (Eq.~\eqref{eq:diraware-same})
+    \Else
+        \State Apply cross-orientation weighted pheromone exchange (Eq.~\eqref{eq:diraware-opposite})
+    \EndIf
+\EndFor
+\State Apply greedy best-route boost $\tau_{\mathrm{new}}(i,j) \mathrel{+}= \rho / L'_{\mathrm{new}}(c)$ for $(i,j) \in R'_{\mathrm{new}}$
+\State Mark $\mathcal{D}.\mathrm{Allocated}[A_{\mathrm{new}}][c] \gets \mathrm{true}$ and push $c$ into receiver distance heaps
+\end{algorithmic}
+\end{algorithm}
+
+\section{Direction-Aware Pheromone Transfer with $k$-opt (2-opt) Local Search}\label{sec:diraware-kopt}
+\subsection{Context and Motivation}
+\noindent Evaluating Direction-Aware Pheromone Transfer alone revealed an important insight: while orientation-aligned transfer modestly improved convergence on medium-to-large instances (such as \texttt{pr1002} and \texttt{rl1889}), absolute route lengths remained heavily bounded by \emph{intra-cluster tour suboptimality}. Across clusters of $65$ to $350$ cities, pure ACS construction within 100 iterations frequently leaves self-intersecting edges and local detours. Crucially, in MATSP this creates a cascading error: because the master determines shared-city transfers by computing $\Delta_{\mathrm{curr}}$ and $\Delta_{\mathrm{new}}$ directly on the agents' current routes, noisy tours distort the transfer criterion itself, causing profitable boundary reallocations to be missed or misranked.
+
+\subsection{Best-Improvement 2-opt Integration}
+\noindent To eliminate intra-cluster crossing detours prior to boundary transfer evaluation, we integrated Best-Improvement 2-opt ($k$-opt with $k=2$) \cite{croes1958twoopt} inside every agent's routing loop (\texttt{heuristics/k-opt.go} and \texttt{algorithm/matspSolver.go}). Given a closed tour $R = (r_0, r_1, \ldots, r_{n-1})$ of size $n \ge 4$, replacing any pair of non-adjacent edges $(u, v) = (r_i, r_{i+1})$ and $(w, x) = (r_j, r_{(j+1)\bmod n})$ with $(u, w)$ and $(v, x)$ reverses the subsegment $[i+1, j]$ and produces an exact $O(1)$ tour-length change:
+
+\begin{equation}
+\Delta_{2\text{-opt}}(i, j) = \big(d_{u,w} + d_{v,x}\big) - \big(d_{u,v} + d_{w,x}\big).
+\label{eq:two-opt-delta}
+\end{equation}
+\addequationtolist{Exact $O(1)$ tour-length delta for a 2-opt edge exchange}
+
+\noindent In each pass of \textsc{TwoOptBestImprovement}, all valid non-adjacent pairs $(i, j)$ ($0 \le i < n-2$, $i+2 \le j \le n-1$, excluding $(i=0, j=n-1)$ which share endpoint $r_0$) are scanned, and the single move achieving the most negative improvement $\Delta^\star < -10^{-9}$ is applied via in-place two-pointer subsegment reversal. The procedure terminates when a 2-opt local optimum is reached or an iteration cap of $100$ improving passes is met, after which exact cyclic length is recomputed to prevent floating-point drift. Figure~\ref{fig:two-opt-mechanism} illustrates this edge-uncrossing operation, and Algorithm~\ref{alg:diraware-kopt} presents the hybrid loop.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.96\textwidth]{figures/fig_two_opt_mechanism.png}
+    \caption{Best-Improvement 2-opt ($k$-opt) edge reconnection inside an agent cluster: removing crossing edges $(u,v)$ and $(w,x)$ and reversing subsegment $[v,\ldots,w]$ strictly reduces tour length when $\Delta < 0$.}
+    \label{fig:two-opt-mechanism}
+\end{figure}
+
+\begin{algorithm}[H]
+\small
+\caption{Direction-Aware MATSP Solver with Best-Improvement 2-opt ($k$-opt)}
+\label{alg:diraware-kopt}
+\begin{algorithmic}[1]
+\Require MATSP instance $G(V,E)$, FCM agents $\{A_1,\ldots,A_m\}$, shared cities $\mathcal{S}$, ACS params
+\For{$\mathrm{iter} = 1$ \textbf{to} $\mathrm{NumIterations}$}
+    \ForAll{agent $k \in \{1,\ldots,m\}$}
+        \State Build sub-distance matrix on $ac_k$ and run local ACS $\to (R_k^{\mathrm{acs}}, L_k^{\mathrm{acs}})$
+        \State Refine tour with \textsc{TwoOptBestImprovement}($R_k^{\mathrm{acs}}, L_k^{\mathrm{acs}}, D, \mathrm{maxPass}=100$) $\to (R_k, L_k)$
+        \State Update $A_k.\mathrm{BestRoute} \gets R_k$, $A_k.\mathrm{BestRouteLength} \gets L_k$
+    \EndFor
+    \State Evaluate all shared cities $c \in \mathcal{S}$ on polished tours $\{R_k\}$ for best profitable transfer
+    \If{a profitable transfer $(c^\star, A_{\mathrm{curr}} \to A_{\mathrm{new}})$ exists}
+        \State Reassign $c^\star$ and apply Direction-Aware PT (Alg.~\ref{alg:direction-aware-pt})
+    \EndIf
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Why We Pivoted from Hybrid ACO + $k$-opt to Reinforcement Learning}
+\noindent As documented in Chapter~\ref{chap:results}, integrating 2-opt delivered a substantial reduction in total route length ($7.3\%$ to $14.1\%$ below the best mid-semester baseline). However, this milestone exposed two fundamental limitations that motivated our decisive pivot to Reinforcement Learning:
+\begin{enumerate}
+    \item \textbf{Myopic Single-Step Greedy Reallocation:} Even on polished tours, the master selects transfers strictly by the single largest immediate removal--insertion gain. It cannot anticipate multi-step boundary cascades (where moving city $c_1$ unlocks a substantially cleaner reorganization for adjacent boundary cities $c_2, c_3$), cannot balance cluster workloads holistically, and lacks a learned stopping criterion to avoid proxy drift.
+    \item \textbf{High Iterative Local-Search Overhead:} Executing 100 outer iterations of multi-ant ACS coupled with $O(n^2)$ 2-opt passes across 10 agents becomes computationally burdensome as graph sizes scale to $3{,}000+$ cities.
+\end{enumerate}
+
+\section[Sequential Shared-City Reallocation MDP]{Pivot to Learning-Based Shared-City Reallocation: Sequential MDP (\texttt{MATSPReallocEnv})}\label{sec:realloc-mdp}
+\noindent To overcome myopic greedy transfers while eliminating $k$-opt/2-opt local search entirely, we reformulate shared-city reallocation as a sequential Markov Decision Process (\texttt{rl/mtp\_rl/matsp\_env.py}). The resulting end-to-end workflow---spanning Go FCM export, initial closed-tour construction by a frozen neural cluster router (zero $k$-opt/2-opt), sequential boundary reallocation sweeps, and single-pass dirty-cluster finalization---is depicted in Figure~\ref{fig:reallocation-workflow}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_reallocation_workflow.png}
+    \caption{End-to-end MATSP shared-city reallocation workflow: FCM partitioning, initial closed-tour construction, sequential reallocation sweep MDP with $O(|V|)$ splice updates, and exact single-pass dirty-cluster finalization (zero $k$-opt/2-opt).}
+    \label{fig:reallocation-workflow}
+\end{figure}
+
+\subsection{State, Action Space, and Fast $O(|V|)$ Splice Transitions}
+\noindent Starting from initial tours $\{R_0^{(0)}, \ldots, R_{M-1}^{(0)}\}$ with total cost $L_{\mathrm{init}} = \sum_{m=0}^{M-1} L(R_m^{(0)})$, the reallocation policy executes up to $\mathrm{max\_steps}$ sequential moves:
+
+\begin{itemize}
+    \item \textbf{Dynamic Action Space:} Action $0$ is an explicit \texttt{STOP} action. Actions $1, \ldots, P_t$ enumerate every valid boundary transfer $(c, a_{\mathrm{from}} \to a_{\mathrm{to}})$ across all unmoved shared cities $c$ satisfying $|R_{a_{\mathrm{from}}}| > 2$ and $a_{\mathrm{to}} \in \mathcal{E}(c) \setminus \{a_{\mathrm{from}}\}$, where $\mathcal{E}(c)$ denotes the FCM-eligible agents of $c$ from Equation~\eqref{eq:fcm-geometric-band}.
+    \item \textbf{Fast $O(|V|)$ Proxy Splices:} Invoking a full neural cluster router after every individual move across thousands of RL training episodes is computationally infeasible. Instead, during a sweep, every candidate move is scored and executed in $O(|V|)$ time via exact tour removal and cheapest edge insertion:
+    \begin{equation}
+    \begin{aligned}
+    \Delta_{\mathrm{rem}}(c) &= d_{p,c} + d_{c,q} - d_{p,q},\\
+    \Delta_{\mathrm{ins}}(c) &= \min_{(u,v)\in R_{a_{\mathrm{to}}}} \big(d_{u,c} + d_{c,v} - d_{u,v}\big),\\
+    \Delta_{\mathrm{net}}(c) &= \Delta_{\mathrm{rem}}(c) - \Delta_{\mathrm{ins}}(c),
+    \end{aligned}
+    \label{eq:proxy-splice}
+    \end{equation}
+    \addequationtolist{Exact $O(|V|)$ removal saving, cheapest-insertion cost, and net proxy delta}
+    where $p$ and $q$ are the predecessor and successor of $c$ in $R_{a_{\mathrm{from}}}$, and positive $\Delta_{\mathrm{net}} > 0$ indicates immediate proxy length reduction. Upon executing move $a_t$, city $c$ is locked in $\mathcal{M}_{\mathrm{moved}}$ (preventing ping-pong oscillation) and both clusters $a_{\mathrm{from}}$ and $a_{\mathrm{to}}$ are flagged as \emph{dirty}.
+\end{itemize}
+
+\subsection{Exact Telescoping Terminal Reward Reconciliation}
+\noindent Define the normalized global objective at step $t$ as $J_t = \sum_{m=0}^{M-1} L(R_m^{(t)}) / L_{\mathrm{init}}$ (with $J_0 = 1.0$). Each intermediate proxy step yields reward $r_t = -(J_t - J_{t-1})$. When the policy emits \texttt{STOP}, reaches $t = \mathrm{max\_steps}$, or exhausts valid moves ($P_t = 0$), the environment invokes the frozen neural cluster router \emph{once} on every dirty cluster to obtain exact post-reallocation tour lengths $J_{\mathrm{final,exact}}$ and adds a terminal reconciliation reward $r_{\mathrm{rec}} = -(J_{\mathrm{final,exact}} - J_T)$. Crucially, all intermediate proxy errors telescope and cancel identically:
+
+\begin{equation}
+\sum_{t=0}^{T-1} r_t + r_{\mathrm{rec}} = -\sum_{t=1}^{T}(J_t - J_{t-1}) - \big(J_{\mathrm{final,exact}} - J_T\big) = -\big(J_{\mathrm{final,exact}} - J_0\big).
+\label{eq:telescoping-reward}
+\end{equation}
+\addequationtolist{Exact telescoping reward reconciliation canceling intermediate proxy drift}
+
+\noindent Consequently, the undiscounted episode return ($\gamma = 1.0$) equals the exact true relative tour-length reduction produced by the neural router---combining millisecond step evaluation with completely unbiased optimization of the true MATSP objective. To isolate the exact value of learned sequential decision-making, we also evaluate a strong \texttt{Greedy-Heur} baseline (\texttt{greedy\_reallocate}) operating inside the exact same environment and frozen router: at each step it greedily executes $\arg\max_p \Delta_{\mathrm{net},p}$ while $\Delta_{\mathrm{net},p} > 10^{-6}$, then stops and finalizes dirty clusters.
+
+\subsection{Scale-Free Feature Representation}
+\noindent To enable zero-shot transfer from compact synthetic training graphs ($N \in [120, 320]$) to TSPLIB instances of arbitrary coordinate scale and cardinality ($N \le 3{,}038$), all spatial features are normalized by the instance's global nearest-neighbor distance scale $s = \frac{1}{N}\sum_i \min_{j\neq i} d_{i,j}$, mean cluster tour length $\bar{L}$, and mean cluster size $\bar{N}$, and compressed through $\operatorname{asinh}(\cdot)$ (which behaves linearly near zero while dampening extreme outliers logarithmically). Table~\ref{tab:matsp-features} summarizes the $16$ candidate move features, $7$ global state features, and $5$ per-cluster features.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{|p{0.15\textwidth}|p{0.38\textwidth}|p{0.38\textwidth}|}
+\hline
+\textbf{Group} & \textbf{Feature Vector} & \textbf{Physical Meaning and Role} \\
+\hline
+Move (0--3) & $\Delta_{\mathrm{rem}}/s,\;\Delta_{\mathrm{ins}}/s,\;\Delta_{\mathrm{net}}/s,\;\Delta_{\mathrm{net}}/\bar{L}$ & Exact removal saving, cheapest-insertion cost, and normalized net tour reduction. \\
+\hline
+Move (4--6) & $L_{\mathrm{from}}/\bar{L},\;L_{\mathrm{to}}/\bar{L},\;(L_{\mathrm{from}}-L_{\mathrm{to}})/\bar{L}$ & Source and target tour-length ratios and route-length load imbalance. \\
+\hline
+Move (7--9) & $N_{\mathrm{from}}/\bar{N},\;N_{\mathrm{to}}/\bar{N},\;(N_{\mathrm{from}}-N_{\mathrm{to}})/\bar{N}$ & Source and target cluster cardinality ratios and size imbalance. \\
+\hline
+Move (10--12) & $\Delta L_{\max}/\bar{L},\;\Delta\sigma_L/\bar{L},\;\mathbb{I}_{\mathrm{bottleneck}}$ & Change in makespan, change in route-length std.\ dev., and bottleneck flag. \\
+\hline
+Move (13--15) & $u_{\mathrm{to}}/u_{\mathrm{from}},\;(d_{c,\mathrm{from}}-d_{c,\mathrm{to}})/s,$\newline $(d_{\mathrm{nn,from}}-d_{\mathrm{nn,to}})/s$ & FCM membership ratio, dynamic centroid distance gain, and nearest-neighbor gain. \\
+\hline
+Global (0--6) & $L/L_{\mathrm{init}},\;L_{\max}/\bar{L},\;\sigma_L/\bar{L},\;J_{\mathrm{Jain}},$\newline $|\mathcal{M}|/|\mathcal{S}|,\;t/T_{\max},\;\max_p(\Delta_{\mathrm{net},p}/s)$ & Progress ratio, load dispersion, Jain fairness $\frac{(\sum L_m)^2}{M\sum L_m^2}$, moved fraction, budget ratio, best positive delta. \\
+\hline
+Cluster (0--4) \emph{(GATv2)} & $L_m/\bar{L},\;N_m/\bar{N},\;L_m/L_{\max},\;\mathbb{I}_{\mathrm{dirty},m},\;|\mathcal{S}_m|/N_m$ & Per-agent dynamic state injected into $10\times 10$ Cluster Supernode Self-Attention. \\
+\hline
+\end{tabular}
+\caption{Complete scale-free feature specification for the MATSP shared-city reallocation MDP.}
+\label{tab:matsp-features}
+\end{table}
+
+\section[MLPReallocator with PPO (MLP + MATSP)]{Tabular Policy Backbone: \texttt{MLPReallocator} with PPO (\texttt{MLP + MATSP})}\label{sec:mlp-matsp}
+\subsection{Network Architecture}
+\noindent As our first learned reallocation backbone (\texttt{rl/mtp\_rl/reallocator\_mlp.py}), \texttt{MLPReallocator} ($59{,}139$ parameters, hidden dimension $H=128$) applies three independent two-hidden-layer $\tanh$ multi-layer perceptrons over $\operatorname{asinh}$-compressed features. Given candidate move matrix $M \in \mathbb{R}^{P\times 16}$ and global state $g \in \mathbb{R}^{7}$:
+
+\begin{equation}
+\tilde{m}_p = \operatorname{asinh}(m_p), \qquad
+\tilde{g} = \operatorname{asinh}(g), \qquad
+\bar{m} = \frac{1}{P}\sum_{p=1}^{P} \tilde{m}_p,
+\label{eq:mlp-compress}
+\end{equation}
+\addequationtolist{Scale-free $\operatorname{asinh}$ input compression and move pooling for MLPReallocator}
+
+\begin{equation}
+z_0 = f_{\mathrm{stop}}\!\big([\tilde{g}\,\|\,\bar{m}]\big), \qquad
+z_p = f_{\mathrm{move}}\!\big([\tilde{m}_p\,\|\,\tilde{g}]\big), \qquad
+V_\phi(s) = f_{\mathrm{critic}}\!\big([\tilde{g}\,\|\,\bar{m}]\big).
+\label{eq:mlp-forward}
+\end{equation}
+\addequationtolist{Actor, STOP-head, and critic forward equations of MLPReallocator}
+
+\noindent The categorical policy $\pi_\theta(a \mid s) = \operatorname{Softmax}([z_0, z_1, \ldots, z_P])$ handles arbitrary variable numbers of boundary moves $P_t$ seamlessly via parameter sharing across candidate slots.
+
+\subsection{PPO Training, Entropy Annealing, and Mixed Synthetic Layouts}
+\noindent \texttt{MLPReallocator} is trained via Proximal Policy Optimization (PPO) \cite{schulman2017ppo} with Generalized Advantage Estimation (GAE) \cite{schulman2016gae} ($\gamma = 1.0$ so late savings carry equal weight to early savings, $\lambda = 1.0$, $4$ PPO epochs per batch, clip range $\epsilon = 0.2$, cosine learning-rate decay $10^{-4} \to 10^{-5}$, and gradient norm clipping at $0.5$):
+
+\begin{equation}
+\begin{aligned}
+\mathcal{L}_{\mathrm{PPO}}(\theta,\phi) &= -\mathbb{E}\!\left[\min\!\Big(r_t(\theta)\hat{A}_t,\;\operatorname{clip}\!\big(r_t(\theta),1-\epsilon,1+\epsilon\big)\hat{A}_t\Big)\right]\\
+&\quad + 0.5\,\operatorname{SmoothL1}\!\big(V_\phi(s_t), R_t\big)
+- \beta_{\mathrm{ent}}\,\mathcal{H}\!\big(\pi_\theta(\cdot\mid s_t)\big),
+\end{aligned}
+\label{eq:ppo-loss}
+\end{equation}
+\addequationtolist{PPO clipped surrogate, Huber critic, and entropy-regularized training objective}
+
+\noindent where $r_t(\theta) = \pi_\theta(a_t\mid s_t) / \pi_{\mathrm{old}}(a_t\mid s_t)$. Using Huber (\texttt{SmoothL1}) critic loss prevents terminal reconciliation spikes from destabilizing value gradients, while a strict target-KL early-stopping guard halts remaining PPO epochs whenever approximate divergence exceeds $0.005$:
+
+\begin{equation}
+\widehat{\mathrm{KL}} = \mathbb{E}\!\left[(r_t(\theta) - 1) - \log r_t(\theta)\right] > 0.005 \;\Longrightarrow\; \text{stop PPO epoch}.
+\label{eq:target-kl}
+\end{equation}
+\addequationtolist{Target-KL early-stopping guard for PPO policy stability}
+
+\noindent Three domain-specific engineering choices proved decisive for convergence and generalization:
+\begin{enumerate}
+    \item \textbf{Precomputed Initial Routes (\texttt{precompute\_initial\_routes}):} Computing initial cluster tours once per training instance and deep-copying them across $K=8$ parallel rollouts achieves an $8\times$ reset speedup while ensuring all sibling rollouts share an identical initial state $s_0$ and baseline cost $L_{\mathrm{init}}$.
+    \item \textbf{Linear Entropy Annealing ($0.003 \to 0.0003$):} With $P_t \approx 40$--$100$ candidate moves, maximum entropy is $\ln(P_t+1) \approx 4.1$ nats. Starting at $\beta_{\mathrm{ent}} = 0.003$ prevents early collapse onto the zero-reward \texttt{STOP} action, while decaying $10\times$ to $0.0003$ sharpens the policy for test-time decoding.
+    \item \textbf{Procedural Mixed Synthetic Layouts (\texttt{matsp\_data.py}):} Training solely on uniform-random point clouds induces geometric bias when evaluated zero-shot on structured TSPLIB graphs. We therefore sample procedural training graphs ($N \in [120, 320]$, $M=10$ agents) from a \emph{mixed} distribution---$15\%$ uniform random, $35\%$ multi-scale Dirichlet Gaussian blobs (mirroring \texttt{d657}/\texttt{pr1002}), $25\%$ perturbed multi-block grids (mirroring \texttt{pcb3038}), and $25\%$ anisotropic corridors (mirroring \texttt{rl1889})---as shown in Figure~\ref{fig:synthetic-layouts}.
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3_synthetic_layouts.png}
+    \caption{Four procedural synthetic training geometries (\texttt{--layout mixed}) mirroring real TSPLIB distributions for zero-shot generalization.}
+    \label{fig:synthetic-layouts}
+\end{figure}
+
+\subsection{Illustrative End-to-End Numerical Dry Run}
+\noindent Figure~\ref{fig:mlp-dryrun} walks through a complete three-step \texttt{MLPReallocator} episode starting from $L_0 = 1000.0$ ($J_0 = 1.000$). At $t=0$, transferring city 42 from Agent 2 to Agent 5 yields $\Delta_{\mathrm{net}} = +7.0$ ($r_0 = +0.007$), locks city 42, and marks $\{2, 5\}$ dirty. At $t=1$, live splice recomputation reveals that city 81 (Agent $5 \to 2$) now offers an enhanced net saving of $+5.0$ ($r_1 = +0.005$). At $t=2$, only negative-delta moves remain, so the policy emits \texttt{STOP}; only dirty clusters $\{2, 5\}$ are re-routed once by the frozen neural router, yielding exact cost $L_{\mathrm{exact}} = 985.0$ and reconciliation reward $r_2 = +0.003$. The cumulative return $\sum r_t = +0.015$ matches $-(985 - 1000)/1000$ identically, feeding clean PPO advantages $\hat{A}_t$ into both actor and critic updates.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_b_mlp_dryrun.png}
+    \caption{Visual numerical dry run of one \texttt{MLPReallocator} episode illustrating sequential proxy splices, single-pass exact dirty-cluster re-routing, and telescoping PPO advantage calculation.}
+    \label{fig:mlp-dryrun}
+\end{figure}
+
+\section[Multi-View GATv2 Reallocator (GATv2 + MATSP)]{Multi-View Graph Attention Backbone (GATv2 + MATSP)}\label{sec:gatv2-matsp}
+\subsection{Context and Motivation}
+\noindent Although \texttt{MLPReallocator} achieves strong performance from scalar counterfactuals, its architectural simplicity imposes a structural ceiling: every candidate move is scored independently with only flat mean-pooling over candidate vectors. Consequently, the MLP cannot observe 2D seam topology, multi-hop geometric corridors (prominent in structured benchmarks such as \texttt{pr1002}), or holistic interactions among all $M=10$ agents.
+
+\noindent Inspired directly by the multi-view encoder--decoder framework of Park, Choi, and Kim \cite{park2026multiview}, we designed \texttt{MultiViewGATReallocator} (\texttt{rl/mtp\_rl/reallocator\_gat.py}, $1{,}189{,}764$ parameters) to bridge local intra-cluster geometry, cross-boundary seam connectivity, and global inter-agent context inside our MATSP shared-city reallocation MDP.
+
+\subsection{Dual-View Sparse Graph and 8-Fold Dihedral Augmentation}
+\noindent Unlike the coordinate-free MLP, \texttt{MultiViewGATReallocator} operates on 2D geometry. During training, each instance undergoes random transformation from the 8-element dihedral symmetry group $D_4$ ($90^\circ$ rotations and axis reflections, following Park \emph{et al.} \cite{park2026multiview}), preserving all Euclidean distances exactly while preventing orientation overfitting. From the transformed coordinates, \texttt{build\_multiview\_graph} (\texttt{matsp\_graph.py}) constructs $7$ node features ($x_{\mathrm{norm}}$, $y_{\mathrm{norm}}$, $r_{\mathrm{cent}}$, $d_{\mathrm{nn1}}$, $d_{\mathrm{nn3}}$, $\rho_{\mathrm{loc}}$, $\mathbb{I}_{\mathrm{shared}}$) and two sparse directed edge views with self-loops:
+\begin{enumerate}
+    \item \textbf{Local Intra-Cluster View ($k_{\mathrm{local}} = 12$):} Connects every city strictly to its $12$ nearest neighbors within the \emph{same} cluster using $5$ edge features ($d/s$, $\Delta x/s$, $\Delta y/s$, $\mathrm{rank}$, $\mathbb{I}_{\mathrm{self}}$), encoding local tour contours and bottlenecks.
+    \item \textbf{Global Cross-Boundary View ($k_{\mathrm{global}} = 16$):} Connects every city to its $16$ nearest global neighbors across all clusters using $6$ edge features ($d/s$, $\Delta x/s$, $\Delta y/s$, $\mathbb{I}_{\mathrm{same}}$, $\mathbb{I}_{\mathrm{shared}}$, $\mathbb{I}_{\mathrm{self}}$), exposing seam bridges and cross-cluster adjacency.
+\end{enumerate}
+
+\subsection{Edge-Conditioned Dynamic GATv2 Encoder and Cluster Supernode Attention}
+\noindent Each of the $L=3$ encoder layers runs a 4-head edge-conditioned dynamic GATv2 layer \cite{brody2022gatv2} in parallel over both views ($d_{\mathrm{model}} = 128$). Unlike static GATv1, GATv2 applies $\operatorname{LeakyReLU}$ \emph{before} the head projection $\mathbf{a}_h^\top$, conditioned on edge attributes $\mathbf{e}_{ij}$:
+
+\begin{equation}
+s_{ij}^{(h)} = \mathbf{a}_h^\top \operatorname{LeakyReLU}\!\left(W_s^{(h)}\mathbf{h}_j + W_t^{(h)}\mathbf{h}_i + W_e^{(h)}\mathbf{e}_{ij}\right), \qquad
+\alpha_{ij}^{(h)} = \operatorname{softmax}_{j\in\mathcal{N}(i)}\!\big(s_{ij}^{(h)}\big).
+\label{eq:gatv2-attention}
+\end{equation}
+\addequationtolist{Edge-conditioned dynamic GATv2 attention coefficient computation}
+
+\noindent At every layer $\ell \in \{1, 2, 3\}$, local and global branch outputs are fused with a residual LayerNorm projection analogous to Park \emph{et al.} \cite{park2026multiview}:
+
+\begin{equation}
+\mathbf{h}_i^{(\ell)} = \operatorname{LN}\!\left(\mathbf{h}_i^{(\ell-1)} + W_{\mathrm{fuse}}^{(\ell)}\big[\mathbf{h}_{i,\mathrm{loc}}^{(\ell)} \,\|\, \mathbf{h}_{i,\mathrm{glob}}^{(\ell)}\big]\right).
+\label{eq:multiview-fusion}
+\end{equation}
+\addequationtolist{Per-layer residual fusion of local and global GATv2 city embeddings}
+
+\noindent Crucially, the dual GATv2 encoder runs \emph{once per episode} to produce city embeddings $H_{\mathrm{city}} \in \mathbb{R}^{N\times 128}$, amortizing graph-encoding cost across all reallocation steps and rollouts.
+
+\noindent \textbf{Mitigating the Large-Cluster 3-Hop Receptive-Field Bottleneck:} Because each GATv2 layer aggregates one graph hop, a 3-layer stack covers $100\%$ of a 25-city training cluster but only a local neighborhood on a 300-city \texttt{pcb3038} cluster (Figure~\ref{fig:gat-hops}). Adapting the Global Guiding Module (GGM) concept of Park \emph{et al.} \cite{park2026multiview}, our \texttt{ClusterContextAttention} module pools $H_{\mathrm{city}}$ over every agent's \emph{live} owned cities at each step $t$, injects the $5$ dynamic cluster features $\mathbf{f}_{\mathrm{cl},m}$, and runs a 2-layer 4-head dense Transformer across all $M=10$ cluster supernodes---providing 1-hop global visibility across the entire multi-agent map:
+
+\begin{equation}
+\begin{aligned}
+\bar{\mathbf{h}}_m &= \frac{1}{|C_m|}\sum_{i\in C_m} \mathbf{h}_i, \qquad
+\mathbf{h}_m^{(0)} = \operatorname{LN}\!\left(\bar{\mathbf{h}}_m + W_c \operatorname{asinh}(\mathbf{f}_{\mathrm{cl},m})\right),\\
+H_V &= \operatorname{Transformer}_{2\mathrm{L}}\!\big(H^{(0)}\big) \in \mathbb{R}^{10\times 128}.
+\end{aligned}
+\label{eq:cluster-supernode}
+\end{equation}
+\addequationtolist{Cluster supernode pooling and $10\times 10$ inter-agent Transformer self-attention}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_c_gat_hops_supernodes.png}
+    \caption{Multi-hop receptive-field analysis: (A) 3-hop $12$-NN spans $100\%$ of a 25-city training cluster; (B) 3-hop bottleneck on a 300-city \texttt{pcb3038} cluster; (C) $10\times 10$ \texttt{ClusterContextAttention} supernode Transformer bridging all agents in one global attention hop.}
+    \label{fig:gat-hops}
+\end{figure}
+
+\subsection{Stabilized QK-Norm Cross-Attention Decoder and Residual Skip}
+\noindent Naive cross-attention decoders destabilize RL training because randomly initialized 128-dimensional graph embeddings overwhelm exact counterfactual deltas ($\Delta_{\mathrm{net}}$) in early iterations. \texttt{MultiViewGATReallocator} resolves this by pairing Query--Key Layer Normalization (QK-Norm) with a bounded learnable gate ($\alpha_g$ initialized to $0.05$, scale $\gamma_s = 2.0$), a Tanh MLP counterfactual residual skip $f_{\mathrm{skip}}$, a dedicated \texttt{STOP} head reading $[\operatorname{mean}(H_V), \tilde{g}, \bar{m}]$, and a \emph{detached critic} ($\operatorname{mean}(H_V).\mathrm{detach}()$, preventing value-function loss from corrupting graph-encoder representations):
+
+\begin{equation}
+\begin{aligned}
+\mathbf{q}_p &= \operatorname{LN}\!\left(\phi_q\!\big([\mathbf{h}_{c_p}\,\|\,\mathbf{h}_{V,\mathrm{from}}\,\|\,\tilde{g}]\big)\right),\\
+\mathbf{k}_p &= \operatorname{LN}\!\left(\phi_k\!\big([\mathbf{h}_{V,\mathrm{to}}\,\|\,\tilde{m}_p]\big)\right),\\
+z_p &= f_{\mathrm{skip}}\!\big([m_p\,\|\,g]\big) + \gamma_s \tanh(\alpha_g)\tanh\!\left(\frac{\mathbf{q}_p \cdot \mathbf{k}_p}{\sqrt{d_{\mathrm{model}}}}\right).
+\end{aligned}
+\label{eq:gat-decoder}
+\end{equation}
+\addequationtolist{Stabilized QK-Norm cross-attention move scorer with bounded residual skip}
+
+\noindent Figure~\ref{fig:arch-comparison} and Table~\ref{tab:mlp-vs-gatv2} provide a direct architectural comparison between \texttt{MLPReallocator} and \texttt{MultiViewGATReallocator}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_mlp_vs_gatv2_arch.png}
+    \caption{Side-by-side architectural blueprint comparing the compact tabular \texttt{MLPReallocator} ($59{,}139$ parameters) against \texttt{MultiViewGATReallocator} ($1{,}189{,}764$ parameters, adapted from Park \emph{et al.} \cite{park2026multiview}).}
+    \label{fig:arch-comparison}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.18}
+\begin{tabular}{|p{0.20\textwidth}|p{0.34\textwidth}|p{0.38\textwidth}|}
+\hline
+\textbf{Dimension} & \textbf{\texttt{MLPReallocator} (MLP + MATSP)} & \textbf{\texttt{MultiViewGATReallocator} (GATv2 + MATSP)} \\
+\hline
+Parameters & $59{,}139$ ($H=128$) & $1{,}189{,}764$ ($\approx 20\times$ capacity, $d_{\mathrm{model}}=128$) \\
+\hline
+Spatial Representation & None (16 move + 7 global scalars) & Dual sparse GATv2 ($k_{\mathrm{loc}}=12, k_{\mathrm{glob}}=16$) + $10\times 10$ Cluster Supernodes \\
+\hline
+Symmetry Handling & Inherently distance-invariant & 8-fold dihedral $D_4$ coordinate augmentation \cite{park2026multiview} \\
+\hline
+RL Stabilization & $\operatorname{asinh}$ compression + Tanh MLP & $\operatorname{asinh}$ + QK-Norm + residual skip + $\alpha_g=0.05$ gate + detached critic \\
+\hline
+RL Optimizers & PPO + GAE (target-KL $0.005$) & Shared-Baseline REINFORCE (Park \emph{et al.} Alg.~1) and PPO + GAE \\
+\hline
+Primary Strength & Rapid convergence; top mean on large grid \texttt{pcb3038} & Captures seam/corridor geometry; beats DirAware+$k$-opt on 4/4 benchmarks \\
+\hline
+\end{tabular}
+\caption{Architectural and optimization comparison of \texttt{MLPReallocator} and \texttt{MultiViewGATReallocator}.}
+\label{tab:mlp-vs-gatv2}
+\end{table}
+
+\subsection{Training Algorithms for \texttt{MultiViewGATReallocator}}
+\noindent We investigate two complementary RL optimizers for \texttt{MultiViewGATReallocator} (summarized in Algorithm~\ref{alg:gat-training}):
+\begin{enumerate}
+    \item \textbf{Shared-Baseline REINFORCE (Park \emph{et al.} Alg.~1 \cite{park2026multiview}):} Samples $K=8$ sibling rollouts per training instance using the shared graph encoding $H_{\mathrm{city}}$ and zero critic, computing zero-mean normalized advantages $A^{(k)} = (G^{(k)} - \bar{G}) / (\sigma_G + 10^{-8})$ across the $K$ sibling episodes to update $\theta$ via $-\mathbb{E}[A^{(k)}\sum_t \log\pi_\theta(a_t^{(k)}\mid s_t^{(k)})] - \beta_{\mathrm{ent}}\mathcal{H}(\pi_\theta)$.
+    \item \textbf{PPO + GAE with Detached Critic:} Reuses the $K=8$ rollouts across $4$ clipped PPO epochs with per-step GAE advantages, Huber critic loss over detached supernode summaries, and target-KL early stopping ($0.005$), accelerating convergence from $2{,}500$--$5{,}000$ iterations down to $1{,}200$ iterations.
+\end{enumerate}
+
+\begin{algorithm}[H]
+\small
+\caption{Training Loop for \texttt{MultiViewGATReallocator} (Shared-Baseline REINFORCE / PPO)}
+\label{alg:gat-training}
+\begin{algorithmic}[1]
+\Require Procedural layout generator (\texttt{--layout mixed}), frozen neural router, rollouts $K=8$, $\mathrm{max\_steps}=60$
+\For{$\mathrm{iter} = 1$ \textbf{to} $\mathrm{NumIterations}$}
+    \State Anneal entropy coefficient $\beta_{\mathrm{ent}}$ linearly from $0.003 \to 0.0003$
+    \For{each sampled synthetic MATSP instance $I$ ($N \in [120, 320], M=10$)}
+        \State Run FCM ($m_{\mathrm{fcm}}=3.0, \alpha=0.80$) and precompute initial tours $(R^{(0)}, L_{\mathrm{init}})$ once
+        \State Apply random $D_4$ dihedral transform and build dual sparse graph $\mathcal{G}_{\mathrm{mv}}$
+        \State Compute city embeddings $H_{\mathrm{city}} \gets \textsc{MultiViewGATEncoder}(\mathcal{G}_{\mathrm{mv}})$ once
+        \For{$k = 1$ \textbf{to} $K$}
+            \State Clone $(R^{(0)}, L_{\mathrm{init}})$ and roll out policy $\pi_\theta$ in \texttt{MATSPReallocEnv} until \texttt{STOP} or $\mathrm{max\_steps}$
+            \State Finalize dirty clusters once with frozen router and add exact $r_{\mathrm{rec}}$ (Eq.~\eqref{eq:telescoping-reward})
+        \EndFor
+    \EndFor
+    \If{optimizer = Shared-Baseline REINFORCE}
+        \State Compute sibling-normalized advantages $A^{(k)} = (G^{(k)}-\bar{G})/(\sigma_G+10^{-8})$ and update $\theta$
+    \Else \Comment{PPO + GAE}
+        \State Compute GAE advantages and update $(\theta, \phi)$ for up to $4$ clipped epochs (stop if $\widehat{\mathrm{KL}} > 0.005$)
+    \EndIf
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\noindent The next chapter details the experimental setup and evaluates every methodological stage---from Direction-Aware Pheromone Transfer and $k$-opt hybridization to tabular MLP and Multi-View GATv2 shared-city reallocation---against the best previous evaluation result and established literature benchmarks.

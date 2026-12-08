@@ -1,0 +1,187 @@
+\documentclass[12pt,phd,times]{pkmthesis}
+\usepackage{amsmath,amssymb,epsfig,graphicx,epstopdf,setspace,url,float}
+\IfFileExists{algorithm.sty}{\usepackage{algorithm,algpseudocode}}{\input{alg_fallback.tex}}
+\IfFileExists{pstricks.sty}{\usepackage{pstricks,colortab}}{}
+\usepackage{pifont}
+\usepackage{lscape,multicol,multirow,longtable,subfigure,booktabs}
+\usepackage{cite, bm}                           % Due to this hyberref will not work for references (PKM on 07/07/08)
+\usepackage[english]{babel}
+\usepackage[small,bf]{caption}              % Added on 26/08/08
+\usepackage{csquotes}
+\usepackage{threeparttable}
+\setlength{\textfloatsep}{1cm}              % Spacing b/w  float and text (PKM 01/11/08)
+%..........................................................................................................................................
+\normalem                                   % Added on 01/07/08 to avoid underline in the references
+\setlength{\abovecaptionskip}{8pt}          % Added on 08/07/08
+\setlength{\belowcaptionskip}{8pt}          % Added on 08/07/08
+%..........................................................................................................................................
+\usepackage{hyperref}
+\hypersetup{
+  pdftitle={Learning to Optimize: Using Reinforcement Learning to Improve Reallocation of Shared Cities in Multi-Agent Traveling Salesman Problem},
+  pdfauthor={Ashutosh Charudutt Shukla (2022IMT-024)},
+  pdfsubject={IPG M.Tech Thesis Report - ABV-IIITM Gwalior}
+}
+\usepackage{etoolbox}
+\usepackage{extra_functions}
+\emergencystretch=3em
+\input{FrontPages/supervisors}
+\newbool{firstbibliographyitem}
+\AtBeginEnvironment{thebibliography}{\booltrue{firstbibliographyitem}}
+\pretocmd{\bibitem}{\ifbool{firstbibliographyitem}{\boolfalse{firstbibliographyitem}}{\par\noindent\textit{Last accessed on 06/12/2026.}\par}}{}{}
+\makeatletter
+\newcommand{\listofequations}{\chapter*{List of Equations}\@starttoc{loe}}
+\newcommand*{\l@equation}{\@dottedtocline{1}{1.5em}{2.3em}}
+\newcommand{\addequationtolist}[1]{\addcontentsline{loe}{equation}{\protect\numberline{\theequation}#1}}
+\makeatother
+\input{pagesetup_pkm_middleside.tex}       % Middle alignment
+\raggedbottom                               % 06/08/08 (Remove unnecessary space b/w paragraphs)
+%******************************************************************************************************************************************
+
+\begin{document}
+\setcounter{page}{1} \pagenumbering{roman}
+\doublespacing
+%*************************************************** FRONT PAGES **********************************************
+
+\thispagestyle{empty}
+\pdfbookmark{Title}{Title}
+\include{FrontPages/title_page}
+\thispagestyle{empty}
+
+\clearpage
+\thispagestyle{empty}
+\pdfbookmark{Certificate}{Certificate}
+\include{FrontPages/Certificate}
+
+\thispagestyle{empty}
+\pdfbookmark{Acknowledgement}{Acknowledgement}
+\include{FrontPages/Acknowledgement}
+\thispagestyle{empty}
+\clearpage
+
+\thispagestyle{empty}
+\pdfbookmark{Abstract}{Abstract}
+{\renewcommand{\baselinestretch}{1.5}
+{
+\begin{center}
+	{\bf{Abstract}}
+\end{center}
+{\em{\noindent The Multi-Agent Traveling Salesman Problem (MATSP) extends the classical Traveling Salesman Problem by requiring a team of autonomous agents to cooperatively partition and traverse a shared set of cities while minimizing total collective tour length. Because geographic partitioning via Fuzzy C-Means (FCM) optimizes centroid proximity rather than closed Hamiltonian tour cost, cities lying near cluster boundaries---designated as shared cities---strongly govern global solution quality. In our preceding evaluation, a hierarchical master--slave Ant Colony System (ACS) with greedy reinforcement and distance-aware pheromone transfer was established as a competitive metaheuristic baseline. However, scalar proximity-based pheromone mapping disregarded edge traversal orientation, unpolished intra-cluster tours retained crossing detours that distorted transfer estimates, and master-level city reassignment remained myopically greedy.
+
+This report documents the systematic evolution built upon that foundation across four tightly motivated stages. First, we introduce a Direction-Aware Pheromone Transfer mechanism that partitions donor and receiver tours into pre-city and post-city directional sets so transferred pheromone trails preserve traversal orientation across unequal clusters via virtual distance clustering. Second, we integrate Best-Improvement 2-opt ($k$-opt) local search inside each agent cluster prior to shared-city evaluation, eliminating crossing detours and reducing total tour lengths by $7.3\%$ to $14.1\%$ over the previous evaluation baseline. Third, recognizing the computational cost of iterative metaheuristic local search and the myopia of single-step greedy reallocation, we pivot to Reinforcement Learning (RL) by formulating sequential shared-city reallocation as a modular Markov Decision Process (\texttt{MATSPReallocEnv}) with fast $O(|V|)$ splice proxies, city locking, and exact telescoping terminal reward reconciliation---requiring zero $k$-opt or 2-opt local search. Under this framework, we design and evaluate two neural reallocation policies: (i) a compact tabular \texttt{MLPReallocator} ($59{,}139$ parameters) trained via Proximal Policy Optimization (PPO) over scale-free counterfactual features, and (ii) a \texttt{MultiViewGATReallocator} ($1{,}189{,}764$ parameters) inspired by the multi-view attention architecture of Park \emph{et al.} (IEEE RA-L, 2026), combining dual local intra-cluster and global cross-boundary sparse GATv2 encoders, $10\times 10$ Cluster Supernode Self-Attention, and a QK-Norm cross-attention decoder with residual skip stabilization and 8-fold dihedral symmetry augmentation.
+
+Evaluated zero-shot across 40 independent TSPLIB benchmark runs spanning \texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, and \texttt{pcb3038} ($M=10$ agents), both pure-neural reallocation pipelines reduce mean total tour length by $8.1\%$ to $14.3\%$ relative to our best previous evaluation result and by $10.5\%$ to $14.2\%$ relative to pure Direction-Aware ACO. Remarkably, without any $k$-opt or 2-opt local search, mixed-layout \texttt{MultiViewGATReallocator} outperforms Direction-Aware + $k$-opt on all four out of four benchmarks (achieving up to $35/40$ wins against a strong greedy reallocation heuristic), while mixed-layout \texttt{MLPReallocator} attains the lowest overall mean cost on \texttt{pcb3038} ($149{,}041.0$). Both learned reallocation models also surpass all reported literature baselines, including DACS, DACS-SumDis, LKH-BCM, and CON-BCM, across every evaluated instance.
+\\
+
+\textbf{Keywords:} Multi-Agent Traveling Salesman Problem, MATSP, Shared-City Reallocation, Reinforcement Learning, Multi-View Graph Attention Network, GATv2, Proximal Policy Optimization, Direction-Aware Pheromone Transfer, 2-opt Local Search, Fuzzy C-Means}}
+\thispagestyle{empty}
+\clearpage
+%..........................................................................................................................................
+% For the fancy chapters (Don't remove these lines- 03/07/08)
+\clearpage
+\thispagestyle{empty}
+\dominitoc
+\dominilof
+\dominilot
+\fancyhf{} \fancyhead[LE]{\bfseries\small{\leftmark}}
+\fancyhead[RO]{\bfseries\small{\rightmark}}
+\fancyfoot[CE,CO]{\bfseries\thepage}
+%..........................................................................................................................................
+% TABLE OF CONTENTS
+\renewcommand{\baselinestretch}{1}
+\pdfbookmark[0]{Index}{index}
+\pdfbookmark[1]{Contents}{toc}
+\fancyhead[LE]{\bfseries\small{Contents}}
+\fancyhead[RO]{\bfseries\small{Contents}}
+\tableofcontents
+\clearpage
+%.........................................................................................................................................
+% LIST OF FIGURES
+\pdfbookmark[1]{List of Figures}{lof}
+\addstarredchapter{List of Figures}
+\fancyhead[LE]{\bfseries\small{List of Figures}}
+\fancyhead[RO]{\bfseries\small{List of Figures}}
+\listoffigures
+\clearpage
+%..........................................................................................................................................
+% LIST OF TABLES
+\pdfbookmark[1]{List of Tables}{lot}
+\addstarredchapter{List of Tables}
+\fancyhead[LE]{\bfseries\small{List of Tables}}
+\fancyhead[RO]{\bfseries\small{List of Tables}}
+\listoftables
+\clearpage
+%..........................................................................................................................................
+% LIST OF EQUATIONS
+\pdfbookmark[1]{List of Equations}{loe}
+\addstarredchapter{List of Equations}
+\fancyhead[LE]{\bfseries\small{List of Equations}}
+\fancyhead[RO]{\bfseries\small{List of Equations}}
+\listofequations
+\clearpage
+%..........................................................................................................................................
+% LIST OF ACRONYMS
+\fancyhead[LE]{\bfseries\small{List of Acronyms}}
+\fancyhead[RO]{\bfseries\small{List of Acronyms}}
+\pdfbookmark[1]{List of Acronyms}{loa}
+\addstarredchapter{List of Acronyms}
+\include{FrontPages/Acronyms}
+\clearpage
+%..........................................................................................................................................
+\fancyhf{}
+\fancyhead[LE]{\bfseries\small{\leftmark}}
+\fancyhead[RO]{\bfseries\small{\rightmark}}
+\fancyfoot[CE,CO]{\bfseries\thepage}
+\setcounter{page}{1} \pagenumbering{arabic}
+\renewcommand{\labelenumi}{(\roman{enumi})}
+%*******************************************************************************************************************************************************************************************
+
+%************************************************ BEGIN CHAPTERS **********************************************
+\chapter{Introduction}\label{chap:intro}
+\vspace{-1cm}
+\noindent \rule{\textwidth}{0.01in}
+\emph{This chapter introduces the Traveling Salesman Problem and its Multi-Agent extension, summarizes the hierarchical Ant Colony System baseline established in the previous evaluation, traces the research progression from direction-aware pheromone transfer and $k$-opt local search to reinforcement-learning-based shared-city reallocation, and outlines the motivation behind this study.}
+\include{chapters/1/Introduction}
+
+\chapter{Literature Review on MATSP}\label{chap:L_survey}
+\vspace{-1cm}
+\noindent \rule{\textwidth}{0.01in}
+\emph{This chapter reviews classical metaheuristic, local-search, distributed ACO, and modern neural attention and reinforcement-learning approaches for MATSP and clustered routing---including the multi-view attention encoder--decoder framework of Park et al.---evaluates their strengths and trade-offs, and identifies the research gaps addressed in this work.}
+\include{chapters/2/Literature_Review}
+
+\chapter{Problem Statement based on Identified Research Gap}\label{chap:problem_statement}
+\vspace{-1cm}
+\noindent \rule{\textwidth}{0.01in}
+\emph{This chapter formally defines the MATSP objective, Fuzzy C-Means shared-city boundary geometry, and sequential reallocation problem addressed in this thesis, establishes the research focus across metaheuristic refinement and learning-based reallocation, and states the updated thesis objectives.}
+\include{chapters/3/Problem_statement}
+
+\chapter{Proposed Methodology}\label{chap:methodology}
+\vspace{-1cm}
+\noindent \rule{\textwidth}{0.01in}
+\emph{This chapter briefly summarizes the prior hierarchical ACS baseline and presents the four new methodological stages in detail: Direction-Aware Pheromone Transfer, Best-Improvement 2-opt ($k$-opt) hybridization, the sequential MATSP Shared-City Reallocation MDP with the tabular MLPReallocator (PPO), and the Multi-View GATv2 Reallocator incorporating dual sparse graph attention and cluster supernode context.}
+\include{chapters/4/Proposed_method}
+
+\chapter{Experiment and Results}\label{chap:results}
+\vspace{-1cm}
+\noindent \rule{\textwidth}{0.01in}
+\emph{This chapter describes the experimental setup for both the Go metaheuristic suite and the PyTorch reinforcement-learning reallocation pipeline, analyzes convergence, training dynamics, horizon ablations, and spatial route improvements, and presents structured comparative tables against the best previous evaluation result and established literature benchmarks.}
+\include{chapters/5/results}
+
+\chapter{Conclusions and Future Scope}\label{chap:cons_fscope}
+\vspace{-1cm}
+\noindent \rule{\textwidth}{0.01in}
+\emph{This chapter synthesizes the principal experimental and architectural conclusions drawn across the metaheuristic and reinforcement-learning phases, highlights the trade-offs between tabular MLP and Multi-View GATv2 policies, and details concrete avenues for future scalability and architectural refinement.}
+\include{chapters/6/conclusions_futurescope}
+
+%************************************************** BIBLIOGRAPHY ********************************************************
+\fancyhead[LE]{\bfseries\small{Bibliography}}
+\fancyhead[RO]{\bfseries\small{Bibliography}}
+\pdfbookmark[1]{Bibliography}{bib}
+\addstarredchapter{Bibliography}
+\baselineskip 14pt
+\small
+\bibliographystyle{ieeetr}
+\bibliography{chapters/references/MyBibliography_database_Maninder}
+\par\noindent\textit{Last accessed on 06/12/2026.}
+\clearpage
+
+\end{document}

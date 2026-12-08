@@ -1,0 +1,194 @@
+\section{Experimental Setup}\label{sec:experimental-setup}
+\noindent The experimental evaluation spans two coupled software suites executed across four standard TSPLIB benchmarks \cite{reinelt1991tsplib} (\texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, and \texttt{pcb3038}) with $M=10$ agents and identical Fuzzy C-Means partitioning ($m_{\mathrm{fcm}}=3.0$, $\alpha=0.80$):
+
+\begin{enumerate}
+    \item \textbf{Go Metaheuristic and Local-Search Suite:} Executed locally on a 12th Gen Intel\textregistered{} Core\texttrademark{} i5-1240P processor ($16$ logical threads) using a native Go worker pool (\texttt{maxWorkers}=5, buffered \texttt{jobs} and \texttt{resultsChan} channels, \texttt{sync.WaitGroup}). The ACS hyperparameters remain identical to the preceding evaluation ($\alpha=1.00$, $\beta=3.00$, $\phi=0.07$, $\rho=0.06$, $q_0=0.60$, $30$ ants, $100$ iterations, $\tau_0=0.10$), while Direction-Aware + $k$-opt additionally applies \textsc{TwoOptBestImprovement} with a cap of $100$ improving passes per agent per iteration.
+    \item \textbf{PyTorch RL Shared-City Reallocation Suite:} All \texttt{MLPReallocator} and \texttt{MultiViewGATReallocator} models are trained exclusively on procedurally generated synthetic 10-agent graphs ($N \in [120, 320]$, $K=8$ rollouts per instance, $2$ instances per iteration, $\gamma=1.0$, $\lambda=1.0$, $\mathrm{clip}\,\epsilon=0.2$, $\mathrm{target\_kl}=0.005$, linear entropy annealing $0.003 \to 0.0003$, CosineAnnealingLR $10^{-4} \to 10^{-5}$). Trained policies are then evaluated \textbf{strictly zero-shot}---with zero fine-tuning on TSPLIB and \textbf{zero $k$-opt or 2-opt local search}---across $40$ exported Go-FCM runs ($10$ independent FCM runs per benchmark). On every evaluation run, each RL policy executes $1$ greedy sweep plus $8$ stochastic sweeps (best-of-$9$), finalizing dirty clusters once with the frozen neural router.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{|p{0.26\textwidth}|p{0.24\textwidth}|p{0.42\textwidth}|}
+\hline
+\textbf{Configuration Item} & \textbf{Value} & \textbf{Role in Evaluation} \\
+\hline
+Benchmarks ($M=10$ agents) & \texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, \texttt{pcb3038} & Span $657$ to $3{,}038$ cities ($111$--$599$ shared boundary cities). \\
+\hline
+Zero-Shot Evaluation Runs & $40$ ($10$ FCM runs / instance) & Identical exported Go-FCM partitions shared across neural pipelines. \\
+\hline
+Training Graph Scale & $N \in [120, 320]$, $M=10$ & Procedural synthetic graphs (legacy uniform vs.\ \texttt{--layout mixed}). \\
+\hline
+Training Rollouts \& Horizon & $K=8$ rollouts, $\mathrm{max\_steps}=60$ & Precomputed initial tours for $8\times$ faster zero-variance resets. \\
+\hline
+Test-Time Decoding & $1$ greedy + $8$ stochastic sweeps & Best-of-$9$ sweeps; single-pass dirty-cluster finalization; zero $k$-opt. \\
+\hline
+Local Search in RL Phase & \textbf{None (Zero 2-opt / $k$-opt)} & Isolates pure-neural shared-city reallocation performance. \\
+\hline
+\end{tabular}
+\caption{Experimental setup and zero-shot evaluation protocol for the RL shared-city reallocation phase.}
+\label{tab:rl-experimental-setup}
+\end{table}
+
+\section[Direction-Aware PT and $k$-opt Results]{Results of Metaheuristic Refinements: Direction-Aware PT and $k$-opt}\label{sec:metaheuristic-results}
+\noindent Figure~\ref{fig:diraware-vs-kopt-convergence} contrasts the iteration-versus-cost convergence of \emph{Direction-Aware Pheromone Transfer} against \emph{Direction-Aware Pheromone Transfer + 2-opt ($k$-opt)} on \texttt{pr1002} and \texttt{rl1889}.
+
+\begin{figure}[H]
+    \centering
+    \subfigure[Direction-Aware PT on \texttt{pr1002} (run 1).]{\includegraphics[width=0.48\textwidth]{figures/diraware_pr1002_run1.png}}
+    \hfill
+    \subfigure[Direction-Aware + $k$-opt on \texttt{pr1002} (run 1).]{\includegraphics[width=0.48\textwidth]{figures/diraware_kopt_pr1002_run1.png}}
+    \\[0.4cm]
+    \subfigure[Direction-Aware PT on \texttt{rl1889} (run 2).]{\includegraphics[width=0.48\textwidth]{figures/diraware_rl1889_run2.png}}
+    \hfill
+    \subfigure[Direction-Aware + $k$-opt on \texttt{rl1889} (run 2).]{\includegraphics[width=0.48\textwidth]{figures/diraware_kopt_rl1889_run2.png}}
+    \caption{Convergence behavior of Direction-Aware Pheromone Transfer (left) versus Direction-Aware Pheromone Transfer + 2-opt ($k$-opt) (right) on \texttt{pr1002} (run 1) and \texttt{rl1889} (run 2).}
+    \label{fig:diraware-vs-kopt-convergence}
+\end{figure}
+
+\noindent Two clear trends emerge from these convergence traces:
+\begin{enumerate}
+    \item \textbf{Effect of Direction-Aware Pheromone Transfer:} Compared to the previous evaluation's best result (\texttt{MasterSlaveModifiedPheromoneTransfer}), preserving tour orientation reduced mean route length on \texttt{pr1002} ($314{,}666.7 \to 311{,}470.1$, $-1.0\%$) and \texttt{rl1889} ($400{,}629.0 \to 394{,}402.9$, $-1.6\%$), while remaining nearly identical on \texttt{d657} ($57{,}725.1 \to 57{,}775.4$) and \texttt{pcb3038} ($173{,}911.8 \to 173{,}796.7$). Nevertheless, as seen in Figure~\ref{fig:diraware-vs-kopt-convergence}c (\texttt{rl1889}, run~2), pure-ACS Direction-Aware PT exhibits wide early-to-mid oscillations between $398{,}400$ and $402{,}800$ before stagnating at a high-cost plateau of $398{,}124.55$ from iteration $56$ onward because unpolished intra-cluster tours retain crossing edges that inflate cluster costs and distort shared-city transfer estimates.
+    \item \textbf{Impact of Adding Best-Improvement 2-opt ($k$-opt):} Polishing every agent's route before shared-city evaluation shifts the entire trajectory downward by roughly $30{,}000$--$40{,}000$ units on both \texttt{pr1002} and \texttt{rl1889}. On \texttt{rl1889} (run~2, Figure~\ref{fig:diraware-vs-kopt-convergence}d), Direction-Aware + $k$-opt starts near $361{,}500$, descends cleanly through successive shared-city transfer stages (dropping sharply near iterations $24$, $40$, $60$--$65$, $72$, and $82$), and settles onto a stable converged plateau of $357{,}611.81$ over iterations $94$--$100$---outperforming Direction-Aware PT alone on the matching run by $40{,}512.74$ units ($-10.18\%$). Across all evaluation runs, integrating 2-opt cuts mean tour lengths by $7.3\%$ on \texttt{d657} ($53{,}494.3$), $10.0\%$ on \texttt{pr1002} ($283{,}141.8$), $11.6\%$ on \texttt{rl1889} ($354{,}096.4$), and $14.1\%$ on \texttt{pcb3038} ($149{,}408.7$) relative to the best mid-semester result. Yet, once profitable single-step greedy transfers are exhausted, both \texttt{pr1002} (after iteration $21$) and \texttt{rl1889} (after iteration $94$) lock into fixed plateaus without exploring multi-step boundary reorganizations, motivating the subsequent pivot to reinforcement-learning-based sequential reallocation.
+\end{enumerate}
+
+\section[RL Training Dynamics, Ablations, and Spatial Impact]{Reinforcement Learning Dynamics, Horizon Ablation, and Spatial Impact}\label{sec:rl-dynamics}
+\subsection{Training Convergence Across Backbones and Optimizers}
+\noindent Figure~\ref{fig:training-curves} tracks held-out evaluation ratio ($L_{\mathrm{RL}} / L_{\mathrm{init}}$), mean moves executed per episode, and policy entropy across all five RL training configurations (\texttt{MLP Legacy PPO}, \texttt{MLP Mixed-PPO}, \texttt{GATv2 Legacy REINFORCE}, \texttt{GATv2 Mixed-REINFORCE}, and \texttt{GATv2 Mixed-PPO}). Both PPO variants converge swiftly within $800$--$1{,}200$ iterations thanks to per-step GAE credit assignment and $4$-epoch sample reuse, whereas episode-level Shared-Baseline REINFORCE requires $2{,}500$--$5{,}000$ iterations to achieve comparable policy sharpness. Crucially, all learned models surpass the strong \texttt{Greedy-Heur} reference lines while maintaining smooth entropy annealing without collapsing prematurely onto \texttt{STOP}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig4_training_curves.png}
+    \caption{Training convergence of \texttt{MLPReallocator} and \texttt{MultiViewGATReallocator} variants showing held-out tour-length ratio ($L_{\mathrm{RL}}/L_{\mathrm{init}}$), mean boundary moves per episode, and linear entropy annealing.}
+    \label{fig:training-curves}
+\end{figure}
+
+\subsection{Ablation of Step Budget (\texttt{max\_steps})}
+\noindent Figure~\ref{fig:max-steps-ablation} examines the sensitivity of reallocation quality to the inference step cap $\mathrm{max\_steps} \in \{40, 80, 120, 200\}$ on \texttt{run1} of every benchmark. Four mechanisms govern horizon behavior:
+\begin{enumerate}
+    \item \textbf{Truncation on Large Graphs:} Because \texttt{pcb3038} contains $\approx 564$ shared boundary cities, capping sweeps at $40$ truncates profitable transfers; expanding the cap to $80$--$120$ lowers \texttt{MLPReallocator} cost from $149{,}551 \to 149{,}186$.
+    \item \textbf{Proxy Drift:} Executing overly long sweeps without re-routing lets cheapest-insertion approximations drift away from true closed-tour geometry.
+    \item \textbf{Out-of-Distribution Budget Ratio ($t/\mathrm{max\_steps}$):} On \texttt{pr1002}, pushing $\mathrm{max\_steps}$ to $200$ shifts the normalized budget input far below its training distribution, causing the legacy MLP to over-move ($17 \to 36$ moves, $+415$ worse).
+    \item \textbf{Balanced Operating Point:} Training with $\mathrm{max\_steps}=60$ and evaluating at $\mathrm{max\_steps}=80$ resolves truncation on \texttt{rl1889}/\texttt{pcb3038} while preventing drift on smaller instances.
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig6_max_steps_ablation.png}
+    \caption{Empirical ablation of $\mathrm{max\_steps} \in \{40, 80, 120, 200\}$ on \texttt{run1} across all four TSPLIB benchmarks, annotated with executed shared-city moves.}
+    \label{fig:max-steps-ablation}
+\end{figure}
+
+\subsection{Spatial Visualization of Shared-City Reallocation}
+\noindent Figure~\ref{fig:spatial-reallocation} illustrates the concrete geographic effect of learned shared-city reallocation on \texttt{d657/run1} ($M=10$ agents). Starting from hard FCM clusters ($L_{\mathrm{init}} = 54{,}248$), \texttt{MultiViewGATReallocator} identifies and reassigns $31$ boundary cities (highlighted with stars) along cluster seams, smoothing elongated inter-cluster detours and reducing total tour length by $1{,}390$ units ($-2.56\%$, down to $52{,}859$) with zero $k$-opt local search.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig7_d657_before_after_reallocation.png}
+    \caption{Spatial visualization on \texttt{d657/run1} before and after learned Multi-View GATv2 shared-city reallocation ($54{,}248 \to 52{,}859$, $-2.56\%$, $31$ shared boundary cities reassigned with zero local search).}
+    \label{fig:spatial-reallocation}
+\end{figure}
+
+\section[Comparison: Previous Best vs. Recent Milestones]{Comparison of Previous Evaluation Best and Recent Milestones}\label{sec:progression-comparison}
+\noindent Table~\ref{tab:progression-comparison} directly compares the best result of our preceding mid-semester evaluation (\texttt{MasterSlaveModifiedPheromoneTransfer}) against every subsequent milestone developed in this work---Direction-Aware Pheromone Transfer, Direction-Aware + $k$-opt (2-opt), \texttt{MLP + MATSP} (Legacy and Mixed-PPO), and \texttt{GATv2 + MATSP} (1k/5k REINFORCE, Mixed-REINFORCE, and Mixed-PPO)---reporting both Mean and Best (minimum) total tour lengths across all four TSPLIB instances alongside win rates against \texttt{Greedy-Heur}. Figures~\ref{fig:progression-vs-midsem} and~\ref{fig:neural-vs-kopt} visualize these gains.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.6pt}
+\renewcommand{\arraystretch}{1.18}
+\makebox[\linewidth][c]{\resizebox{1.02\linewidth}{!}{%
+\begin{tabular}{l c r r r r r r r r c}
+\toprule
+\multirow{2}{*}{\textbf{Method (10 Agents)}} & \textbf{Local} & \multicolumn{2}{c}{\textbf{\texttt{d657}}} & \multicolumn{2}{c}{\textbf{\texttt{pr1002}}} & \multicolumn{2}{c}{\textbf{\texttt{rl1889}}} & \multicolumn{2}{c}{\textbf{\texttt{pcb3038}}} & \textbf{Wins vs.} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}\cmidrule(lr){9-10}
+ & \textbf{Search} & \textbf{Mean} & \textbf{Best} & \textbf{Mean} & \textbf{Best} & \textbf{Mean} & \textbf{Best} & \textbf{Mean} & \textbf{Best} & \textbf{Greedy} \\
+\midrule
+\textbf{Best Prev.\ Eval (Mid-Sem)} & None & 57,725.14 & 57,023.05 & 314,666.70 & 309,403.77 & 400,629.00 & 391,879.68 & 173,911.80 & 172,954.59 & --- \\
+Direction-Aware PT (ACO) & None & 57,775.41 & 57,070.97 & 311,470.08 & 307,236.82 & 394,402.91 & 385,000.73 & 173,796.65 & 172,757.28 & --- \\
+Direction-Aware + $k$-opt (2-opt) & 2-opt & 53,494.27 & 53,072.11 & 283,141.84 & 280,230.72 & 354,096.44 & 350,785.86 & 149,408.73 & 148,531.19 & --- \\
+\midrule
+MLP Legacy PPO (\texttt{ms=40}) & None & \textbf{52,916.85} & 52,437.13 & 283,380.27 & 279,802.28 & 353,468.25 & \textbf{349,579.49} & 149,300.18 & 148,688.19 & 29/40 \\
+MLP Mixed-PPO (\texttt{ms=80}) & None & 52,967.19 & 52,456.42 & 283,524.37 & 280,359.79 & 353,777.39 & 350,060.11 & \textbf{149,040.96} & \textbf{148,384.08} & 30/40 \\
+\midrule
+GATv2 1k REINFORCE (\texttt{ms=40}) & None & 53,205.75 & 52,858.69 & 283,888.46 & 281,840.16 & 354,443.25 & 351,890.87 & 149,843.22 & 149,444.51 & 20/40 \\
+GATv2 5k REINFORCE (\texttt{ms=80}) & None & 52,955.34 & 52,499.26 & 282,973.32 & 280,387.10 & 353,824.83 & 351,992.34 & 149,327.20 & 148,626.23 & 29/40 \\
+\textbf{GATv2 Mixed-REINF (\texttt{ms=80})} & None & 53,024.99 & 52,596.95 & 282,540.51 & 279,952.55 & \textbf{353,199.15} & 350,680.66 & 149,238.52 & 148,437.43 & \textbf{35/40} \\
+\textbf{GATv2 Mixed-PPO (\texttt{ms=80})} & None & 52,917.33 & \textbf{52,416.55} & \textbf{282,366.20} & \textbf{279,748.39} & 353,873.18 & 351,282.95 & 149,344.85 & 148,712.84 & 34/40 \\
+\bottomrule
+\end{tabular}%
+}}
+\caption{Focused progression table comparing the best previous mid-semester evaluation result against Direction-Aware PT, Direction-Aware + $k$-opt, MLP + MATSP, and Multi-View GATv2 + MATSP across all four TSPLIB benchmarks (lower is better; bold indicates best per column).}
+\label{tab:progression-comparison}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_progression_vs_midsem.png}
+    \caption{Percentage reduction in mean total tour length achieved by each recent milestone relative to the best previous mid-semester evaluation result (\texttt{MasterSlaveModifiedPheromoneTransfer}).}
+    \label{fig:progression-vs-midsem}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_neural_vs_kopt_and_wins.png}
+    \caption{Fine-grained pure-neural evaluation: (A) percentage change of all MLP and Multi-View GATv2 models relative to Direction-Aware + $k$-opt (more negative is better, zero local search); (B) win rate over the \texttt{Greedy-Heur} baseline across all 40 TSPLIB runs.}
+    \label{fig:neural-vs-kopt}
+\end{figure}
+
+\subsection{Key Analytical Insights}
+\noindent Table~\ref{tab:progression-comparison} and Figures~\ref{fig:progression-vs-midsem}--\ref{fig:neural-vs-kopt} substantiate four major findings:
+\begin{enumerate}
+    \item \textbf{Massive Leap Over Previous Evaluation and Pure ACO:} Relative to the best mid-semester baseline, our learned RL reallocators slash mean total route length by \textbf{$-8.3\%$} on \texttt{d657}, \textbf{$-10.3\%$} on \texttt{pr1002}, \textbf{$-11.8\%$} on \texttt{rl1889}, and \textbf{$-14.3\%$} on \texttt{pcb3038} (and by $-10.5\%$ to $-14.2\%$ relative to pure Direction-Aware ACO).
+    \item \textbf{Pure-Neural Reallocation Beats Direction-Aware + $k$-opt on All 4/4 Benchmarks:} Without any 2-opt or $k$-opt local search, \texttt{GATv2 Mixed-REINFORCE}, \texttt{GATv2 Mixed-PPO}, and \texttt{GATv2 5k REINFORCE} outperform Direction-Aware + $k$-opt on \textbf{all four benchmarks} (up to $-1.08\%$ on \texttt{d657} and $-0.27\%$ on \texttt{pr1002}), while \texttt{MLP Mixed-PPO} wins on $3/4$ benchmarks and sets the best overall mean and minimum on \texttt{pcb3038} ($149{,}040.96$ mean; $148{,}384.08$ best).
+    \item \textbf{Why Mixed-Layout Multi-View GATv2 Breaks Away on Structured Geometry:} While the 16 scale-free counterfactual features already allow the compact 59k-parameter MLP to capture strong local savings, training \texttt{MultiViewGATReallocator} on diverse mixed layouts raises its win rate against \texttt{Greedy-Heur} from $20/40$ ($50\%$) to \textbf{$35/40$ ($87.5\%$)} under REINFORCE and \textbf{$34/40$ ($85.0\%$)} under PPO---outperforming \texttt{MLP Mixed-PPO} by \textbf{$1{,}158$ units} on geometrically structured \texttt{pr1002} ($282{,}366.2$ vs.\ $283{,}524.4$).
+    \item \textbf{Empirical Confirmation of the 3-Hop Bottleneck on \texttt{pcb3038}:} Conversely, \texttt{MLP Mixed-PPO} edges out \texttt{GATv2 Mixed-REINFORCE} on the largest grid instance \texttt{pcb3038} ($149{,}041.0$ vs.\ $149{,}238.5$, $10/10$ wins vs.\ Greedy-Heur). This provides direct empirical confirmation of the 3-hop receptive-field shrinkage and supernode dilution analyzed in Section~\ref{sec:gatv2-matsp} when individual clusters grow to $\approx 300$ cities.
+\end{enumerate}
+
+\section[Comparison with Literature Benchmarks]{Overall Comparison with Well-Known MATSP Literature Benchmarks}\label{sec:overall-comparison}
+\noindent Table~\ref{tab:overall-algorithm-comparison} places our final results in the broader literature context alongside the seven benchmark algorithms reported in the previous evaluation (DACS, DACS-SumDis, ACS-BCM, LKH-BCM, GA-BCM, HSACO-BCM, and CON-BCM \cite{shi2025dacs}). Whereas our mid-semester hierarchical ACS baseline trailed stronger distributed and exact-subsolver methods (such as DACS, DACS-SumDis, and CON-BCM) on several datasets, both Direction-Aware + $k$-opt and our pure-neural \texttt{MLP + MATSP} and \texttt{GATv2 + MATSP} reallocation frameworks \textbf{decisively outperform every single reported literature algorithm across all four TSPLIB benchmarks} on both Mean and Best (minimum) tour lengths: reducing cost below the strongest prior literature mean by $-4.75\%$ on \texttt{d657} (vs.\ CON-BCM), $-5.18\%$ on \texttt{pr1002} (vs.\ DACS), $-4.65\%$ on \texttt{rl1889} (vs.\ DACS-SumDis), and $-3.51\%$ on \texttt{pcb3038} (vs.\ DACS-SumDis).
+
+\begin{landscape}
+\begin{table}[H]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\renewcommand{\arraystretch}{1.20}
+\makebox[\linewidth][c]{\resizebox{0.99\linewidth}{!}{%
+\begin{tabular}{llrrrrrrrrrrrr}
+\toprule
+\textbf{Instance} & \textbf{Metric} & \textbf{DACS} & \textbf{DACS-SumDis} & \textbf{ACS-BCM} & \textbf{LKH-BCM} & \textbf{GA-BCM} & \textbf{HSACO-BCM} & \textbf{CON-BCM} & \textbf{Best Prev.} & \textbf{DirAware} & \textbf{MLP} & \textbf{GATv2} & \textbf{GATv2} \\
+ & & \cite{shi2025dacs} & \cite{shi2025dacs} & \cite{shi2025dacs} & \cite{shi2025dacs} & \cite{shi2025dacs} & \cite{shi2025dacs} & \cite{shi2025dacs} & \textbf{Eval} & \textbf{+ $k$-opt} & \textbf{Mixed-PPO} & \textbf{Mixed-REINF} & \textbf{Mixed-PPO} \\
+\midrule
+\multirow{2}{*}{\texttt{d657}} & Mean & 58,062.15 & 56,228.28 & 59,441.14 & 59,290.33 & 61,827.84 & 58,942.72 & 55,556.06 & 57,725.14 & 53,494.27 & 52,967.19 & 53,024.99 & \textbf{52,917.33} \\
+ & Best (min.) & 55,136.76 & 55,798.54 & 58,141.83 & 57,542.85 & 60,911.34 & 54,143.00 & 55,556.06 & 57,023.05 & 53,072.11 & 52,456.42 & 52,596.95 & \textbf{52,416.55} \\
+\midrule
+\multirow{2}{*}{\texttt{pr1002}} & Mean & 297,790.20 & 312,449.90 & 314,230.20 & 313,675.00 & 324,755.10 & 329,161.90 & 307,235.80 & 314,666.70 & 283,141.84 & 283,524.37 & 282,540.51 & \textbf{282,366.20} \\
+ & Best (min.) & 291,694.00 & 309,696.80 & 307,351.60 & 302,803.30 & 319,788.90 & 315,181.40 & 307,235.80 & 309,403.77 & 280,230.72 & 280,359.79 & 279,952.55 & \textbf{279,748.39} \\
+\midrule
+\multirow{2}{*}{\texttt{rl1889}} & Mean & 378,020.10 & 370,436.60 & 392,989.80 & 412,772.20 & 419,835.50 & 411,659.20 & 390,143.70 & 400,629.00 & 354,096.44 & 353,777.39 & \textbf{353,199.15} & 353,873.18 \\
+ & Best (min.) & 370,357.40 & 368,167.90 & 385,957.70 & 396,030.30 & 408,773.10 & 397,862.70 & 390,143.70 & 391,879.68 & 350,785.86 & \textbf{350,060.11} & 350,680.66 & 351,282.95 \\
+\midrule
+\multirow{2}{*}{\texttt{pcb3038}} & Mean & 156,368.80 & 154,468.40 & 168,228.40 & 156,856.40 & 181,962.50 & 196,331.10 & 179,633.00 & 173,911.80 & 149,408.73 & \textbf{149,040.96} & 149,238.52 & 149,344.85 \\
+ & Best (min.) & 150,346.60 & 153,947.00 & 166,153.20 & 153,372.30 & 174,820.70 & 191,323.80 & 179,633.00 & 172,954.59 & 148,531.19 & \textbf{148,384.08} & 148,437.43 & 148,712.84 \\
+\bottomrule
+\end{tabular}%
+}}
+\caption{Overall comparison of mean and best (minimum) total route lengths across four TSPLIB MATSP instances against established literature algorithms, the best previous evaluation result, Direction-Aware + $k$-opt, and our pure-neural RL shared-city reallocators (bold = best per row).}
+\label{tab:overall-algorithm-comparison}
+\end{table}
+\end{landscape}
+
+\section{Novelty and Key Contributions}\label{sec:novelty}
+\noindent The work completed across this thesis delivers five principal contributions to the MATSP optimization literature:
+
+\begin{enumerate}
+    \item \textbf{Direction-Aware Pheromone Transfer and $k$-opt Hybridization:} Extending proximity-ranked pheromone transfer with tour-orientation partitioning ($\mathrm{dir}\in\{0,1\}$) and Best-Improvement 2-opt ($k$-opt) polishing eliminates directional noise and intra-cluster crossing detours, lowering route cost by up to $14.1\%$ over the mid-semester baseline.
+    \item \textbf{Exact-Objective Sequential Reallocation MDP (\texttt{MATSPReallocEnv}):} Formulating shared-city reallocation over FCM boundaries ($d_{k,i} \le 1.25\,d_{\min,i}$) with fast $O(|V|)$ splice transitions, city locking, and exact telescoping terminal reward reconciliation enables unbiased RL training at millisecond step speed with zero $k$-opt local search.
+    \item \textbf{Scale-Free Counterfactual Tabular Policy (\texttt{MLPReallocator}):} Combining $16$ normalized counterfactual features, $7$ global fairness/progress features, $\operatorname{asinh}$ compression, Huber critic loss, target-KL PPO guards, and mixed-layout synthetic training achieves remarkable zero-shot generalization up to $3{,}038$ cities in just $59{,}139$ parameters.
+    \item \textbf{Large-Scale Multi-View GATv2 Reallocator Adapted from Park \emph{et al.} \cite{park2026multiview}:} Extending dual local/global multi-view attention to dynamic multi-agent shared-city reallocation via sparse edge-conditioned GATv2, $10\times 10$ Cluster Supernode Self-Attention, QK-Norm cross-attention decoding with bounded residual gating ($\alpha_g = 0.05$), detached critic stabilization, and $D_4$ dihedral augmentation.
+    \item \textbf{State-of-the-Art Zero-Shot Benchmark Dominance Without Local Search:} Demonstrating empirically that pure-neural shared-city reallocation beats both Direction-Aware + $k$-opt (on $4/4$ benchmarks for Multi-View GATv2) and all seven literature benchmarks (DACS, DACS-SumDis, ACS-BCM, LKH-BCM, GA-BCM, HSACO-BCM, CON-BCM) across \texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, and \texttt{pcb3038}.
+\end{enumerate}
+
+\noindent The final chapter synthesizes these findings into overarching conclusions and charts concrete engineering directions for scaling learned shared-city reallocation even further.

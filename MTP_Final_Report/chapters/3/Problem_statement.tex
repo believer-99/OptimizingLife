@@ -1,0 +1,79 @@
+\section{Problem Formulation and Research Focus}\label{sec:matsp-problem-formulation}
+\noindent Let $G = (V, E)$ denote a complete undirected Euclidean graph with $N = |V|$ cities having 2D coordinates $\mathbf{p}_i \in \mathbb{R}^2$ and symmetric pairwise distances $d_{i,j} = \|\mathbf{p}_i - \mathbf{p}_j\|_2$. A team of $m$ agents (in our benchmarks, $m = 10$) must partition $V$ into $m$ disjoint non-empty subsets $C_1, C_2, \ldots, C_m$ ($\bigcup_{k=1}^m C_k = V$, $C_i \cap C_j = \emptyset$ for $i \neq j$) and construct a closed Hamiltonian route $x_k$ for every agent $k$ visiting all cities in $C_k$ exactly once. The MATSP global minimization objective is defined as \cite{shi2025dacs}:
+
+\begin{equation}
+\begin{aligned}
+\min \; F(X) &= \sum_{k=1}^{m} f_k(x_k), \qquad X=\{x_k \mid k=1,2,\ldots,m\}, \\
+f_k(x_k) &= \sum_{j=1}^{|x_k|-1} d_{x_{k,j},x_{k,j+1}} + d_{x_{k,|x_k|},x_{k,1}}.
+\end{aligned}
+\label{eq:matsp-objective}
+\end{equation}
+\addequationtolist{MATSP minimum-total-cost objective}
+
+\noindent Here, $f_k(x_k)$ measures the closed tour length of agent $k$, summing consecutive edge lengths and the closing return edge from the final city $x_{k,|x_k|}$ back to $x_{k,1}$. As illustrated in Figure~\ref{fig:matsp-partial-information}, each agent operates over a local visible city subset $V_k \subseteq V$. Overlapping regions $V_i \cap V_j \neq \emptyset$ give rise to \emph{shared cities} visible to multiple agents, which must be allocated to exactly one agent so that duplicate visits are eliminated while global cost $F(X)$ is minimized.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.86\textwidth]{prism-uploads/Screenshot From 2026-10-06 12-16-34.png}
+    \caption{Illustration of MATSP with three agents observing overlapping local city subsets $V_1, V_2, V_3$ containing shared boundary cities \cite{shi2025dacs}.}
+    \label{fig:matsp-partial-information}
+\end{figure}
+
+\subsection{Fuzzy C-Means Partitioning and Exact Shared-City Boundary Geometry}
+\noindent To construct the initial geographic partition and identify shared boundary cities consistently across both the metaheuristic and reinforcement-learning pipelines, the city coordinates are clustered using Fuzzy C-Means (FCM) \cite{bezdek1981fcm} with fuzzifier exponent $m_{\mathrm{fcm}} = 3.0$. FCM minimizes the fuzzy within-cluster squared Euclidean objective:
+
+\begin{equation}
+J_{\mathrm{FCM}}(U, \mathcal{C}) = \sum_{k=1}^{m} \sum_{i=1}^{N} u_{k,i}^{m_{\mathrm{fcm}}} \|\mathbf{p}_i - \mathbf{c}_k\|_2^2, \qquad \sum_{k=1}^{m} u_{k,i} = 1,
+\label{eq:fcm-objective}
+\end{equation}
+\addequationtolist{Fuzzy C-Means clustering objective function}
+
+\noindent via alternating closed-form updates for memberships $u_{k,i}$ and centroids $\mathbf{c}_k$:
+
+\begin{equation}
+u_{k,i} = \frac{d_{k,i}^{-2/(m_{\mathrm{fcm}}-1)}}{\sum_{j=1}^{m} d_{j,i}^{-2/(m_{\mathrm{fcm}}-1)}}, \qquad
+\mathbf{c}_k = \frac{\sum_{i=1}^{N} u_{k,i}^{m_{\mathrm{fcm}}}\,\mathbf{p}_i}{\sum_{i=1}^{N} u_{k,i}^{m_{\mathrm{fcm}}}},
+\label{eq:fcm-updates}
+\end{equation}
+\addequationtolist{Fuzzy C-Means membership and centroid update rules}
+
+\noindent where $d_{k,i} = \|\mathbf{p}_i - \mathbf{c}_k\|_2$. Initial hard ownership assigns each city $i$ to its strongest cluster $A_{\mathrm{curr}}(i) = \arg\max_k u_{k,i} = \arg\min_k d_{k,i}$. A city $i$ is designated as \emph{shared} with any alternative eligible agent $k$ whose membership satisfies the relative boundary criterion with $\alpha = 0.80$:
+
+\begin{equation}
+u_{k,i} \ge 0.80 \cdot \max_{j \in \{1,\ldots,m\}} u_{j,i}.
+\label{eq:shared-boundary-rule}
+\end{equation}
+\addequationtolist{Relative FCM membership criterion for shared boundary cities}
+
+\noindent Substituting $m_{\mathrm{fcm}} = 3.0$ into Equation~\eqref{eq:fcm-updates} yields $\frac{2}{m_{\mathrm{fcm}}-1} = 1$, which establishes an exact geometric equivalence for the shared-city corridor:
+
+\begin{equation}
+m_{\mathrm{fcm}} = 3.0 \;\Longrightarrow\; \frac{u_{k,i}}{u_{\max,i}} = \frac{d_{\min,i}}{d_{k,i}} \ge 0.80 \;\Longleftrightarrow\; d_{k,i} \le 1.25\,d_{\min,i}.
+\label{eq:fcm-geometric-band}
+\end{equation}
+\addequationtolist{Exact geometric distance-band equivalence for FCM shared cities at $m_{\mathrm{fcm}}=3.0$}
+
+\noindent Thus, a city is eligible for reassignment to agent $k$ if and only if centroid $\mathbf{c}_k$ lies within $25\%$ of the distance to the city's closest centroid. As illustrated in Figure~\ref{fig:fcm-geometry}, choosing $m_{\mathrm{fcm}} = 3.0$ produces a well-proportioned $25\%$ Voronoi boundary band (compared to a restrictive $11.8\%$ band at $m_{\mathrm{fcm}} = 2.0$), selecting approximately $15\%$--$20\%$ of cities as reallocation candidates across TSPLIB instances ($111$--$145$ shared cities on \texttt{d657}, $124$--$189$ on \texttt{pr1002}, $322$--$381$ on \texttt{rl1889}, and $530$--$599$ on \texttt{pcb3038}). Because a relative threshold scales cleanly as $m$ increases and handles multi-way Voronoi junctions without vanishing, it provides an identical, apples-to-apples candidate boundary set across our Go metaheuristic solvers and PyTorch RL reallocators.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig_a_fcm_geometry.png}
+    \caption{Geometric characterization of FCM shared boundary cities: (A) 2D shared-city band around Voronoi seams for $m_{\mathrm{fcm}}=3.0, \alpha=0.80$; (B) relative membership decay comparing $m_{\mathrm{fcm}}=3.0$ ($25\%$ band) against $m_{\mathrm{fcm}}=2.0$ ($11.8\%$ band) and $m_{\mathrm{fcm}}=4.0$.}
+    \label{fig:fcm-geometry}
+\end{figure}
+
+\subsection{Research Focus}
+\noindent Hard centroid assignment in FCM minimizes squared Euclidean distance to cluster centers rather than closed Hamiltonian tour cost, frequently creating inefficient boundary cuts. This thesis focuses on progressively overcoming both intra-cluster routing distortion and myopic inter-cluster allocation: first by refining our hierarchical ACS pipeline with \emph{Direction-Aware Pheromone Transfer} and \emph{Best-Improvement 2-opt ($k$-opt)}, and subsequently by pivoting to \emph{Reinforcement Learning for sequential shared-city reallocation} via tabular PPO (\texttt{MLPReallocator}) and multi-view dynamic graph attention (\texttt{MultiViewGATReallocator}, inspired by Park \emph{et al.} \cite{park2026multiview}), achieving state-of-the-art MATSP performance with zero $k$-opt or 2-opt local search.
+
+\section{Thesis Objectives}\label{sec:thesis-objectives}
+\noindent The objectives of this thesis are formulated as follows:
+
+\begin{enumerate}
+    \item To minimize the MATSP global objective function by improving both intra-cluster route quality and inter-cluster shared-city allocation across large-scale TSPLIB benchmarks.
+    \item To upgrade proximity-based pheromone transfer into a \emph{Direction-Aware Pheromone Transfer} mechanism that preserves tour orientation across unequal donor and receiver clusters, and to evaluate its hybridization with Best-Improvement 2-opt ($k$-opt) local search.
+    \item To formulate sequential shared-city reallocation as a scale-free Markov Decision Process (\texttt{MATSPReallocEnv}) featuring fast $O(|V|)$ splice transitions, exact telescoping terminal reward reconciliation, and zero dependence on $k$-opt local search.
+    \item To design, train, and compare a compact tabular PPO reallocator (\texttt{MLPReallocator}) against a multi-view Graph Attention Network reallocator (\texttt{MultiViewGATReallocator}, adapted from Park \emph{et al.} \cite{park2026multiview}) combining dual local/global sparse GATv2 encoders, $10\times 10$ Cluster Supernode Self-Attention, QK-Norm cross-attention decoding, and mixed-layout synthetic training.
+    \item To rigorously benchmark all evolved methods zero-shot against our best previous evaluation baseline, Direction-Aware + $k$-opt, greedy reallocation heuristics, and well-known literature algorithms (DACS, DACS-SumDis, LKH-BCM, CON-BCM) across \texttt{d657}, \texttt{pr1002}, \texttt{rl1889}, and \texttt{pcb3038}.
+\end{enumerate}
+
+\noindent The next chapter presents the complete methodology, beginning with a concise recap of the mid-semester hierarchical ACS baseline and proceeding sequentially through Direction-Aware Pheromone Transfer, $k$-opt hybridization, the MATSP Shared-City Reallocation MDP, \texttt{MLPReallocator}, and \texttt{MultiViewGATReallocator}.
