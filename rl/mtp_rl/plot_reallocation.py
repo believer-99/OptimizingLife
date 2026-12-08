@@ -322,10 +322,20 @@ def _read_csv_cols(path: Path):
 
 
 def plot_fig4_training_curves():
-    """Training progression curves: MLP PPO (1k) vs GATv2 REINFORCE (1k) vs Extended GATv2 (5k total)."""
+    """Training progression & convergence curves across all reallocator variants."""
     mlp = _read_csv_cols(RL_DIR / "checkpoints/realloc_mlp_ppo/log.csv")
     gat1 = _read_csv_cols(RL_DIR / "checkpoints/realloc_gat_reinforce/log.csv")
     gat5 = _read_csv_cols(RL_DIR / "checkpoints/realloc_gat_reinforce_long/log.csv")
+
+    # Optional controlled ablation logs (auto-included if present)
+    def _opt_csv(rel: str):
+        p = RL_DIR / "checkpoints" / rel
+        return _read_csv_cols(p) if p.exists() and p.stat().st_size > 0 else []
+
+    mlp_mix = _opt_csv("realloc_mlp_ppo_clustered/log.csv")
+    gat_m_reinf = _opt_csv("realloc_gat_reinforce_clustered/log.csv")
+    gat_m_reinf_ext = _opt_csv("realloc_gat_reinforce_clustered/ext_1/log.csv")
+    gat_m_ppo = _opt_csv("realloc_gat_ppo_clustered/log.csv")
 
     # Concatenate GAT 1k + warm-started 4k onto a 0..5000 axis
     gat_it = [r["iter"] for r in gat1] + [1000.0 + r["iter"] for r in gat5]
@@ -338,46 +348,73 @@ def plot_fig4_training_curves():
     mlp_mv = [r["mean_moves"] for r in mlp]
     mlp_ent = [r["entropy"] for r in mlp]
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.0))
+    series = [
+        ("MLP Legacy PPO (1k)", mlp_it, mlp_ev, mlp_mv, mlp_ent, "#0284C7", "o", "--", 1.7),
+        ("GATv2 Legacy REINF (1k+4k)", gat_it, gat_ev, gat_mv, gat_ent, "#7C3AED", "s", "-", 1.9),
+    ]
+    if mlp_mix:
+        series.append((
+            "MLP Mixed-PPO (800)",
+            [r["iter"] for r in mlp_mix],
+            [r["eval_rl_over_init"] for r in mlp_mix],
+            [r["mean_moves"] for r in mlp_mix],
+            [r["entropy"] for r in mlp_mix],
+            "#0D9488", "^", "-", 1.8,
+        ))
+    if gat_m_reinf:
+        base_off = gat_m_reinf[-1]["iter"]
+        gmr_it = [r["iter"] for r in gat_m_reinf] + [base_off + r["iter"] for r in gat_m_reinf_ext]
+        gmr_ev = [r["eval_rl_over_init"] for r in gat_m_reinf] + [r["eval_rl_over_init"] for r in gat_m_reinf_ext]
+        gmr_mv = [r["mean_moves"] for r in gat_m_reinf] + [r["mean_moves"] for r in gat_m_reinf_ext]
+        gmr_ent = [r["entropy"] for r in gat_m_reinf] + [r["entropy"] for r in gat_m_reinf_ext]
+        series.append(("GATv2 Mixed-REINF (2.5k+0.5k)", gmr_it, gmr_ev, gmr_mv, gmr_ent, "#D97706", "D", "-", 1.9))
+    if gat_m_ppo:
+        series.append((
+            "GATv2 Mixed-PPO (1.2k)",
+            [r["iter"] for r in gat_m_ppo],
+            [r["eval_rl_over_init"] for r in gat_m_ppo],
+            [r["mean_moves"] for r in gat_m_ppo],
+            [r["entropy"] for r in gat_m_ppo],
+            "#15803D", "P", "-", 2.2,
+        ))
 
-    # Panel A: Eval RL/Init
+    fig, axes = plt.subplots(1, 3, figsize=(13.8, 4.3))
+
+    # Panel A: Eval RL/Init (Primary Convergence Metric)
     ax = axes[0]
-    ax.plot(mlp_it, mlp_ev, color="#0284C7", lw=2.0, marker="o", ms=3.5, label="MLP PPO (1k iters, ms=30)")
-    ax.plot(gat_it, gat_ev, color="#7C3AED", lw=2.0, marker="s", ms=3.0, label="GATv2 REINFORCE (1k + 4k ext, ms=60)")
-    ax.axhline(0.9853, color="#0284C7", ls="--", lw=1.1, alpha=0.65, label="Greedy-Heur (d657/run1: 0.9853)")
-    ax.axhline(0.9806, color="#7C3AED", ls=":", lw=1.2, alpha=0.8, label="Greedy-Heur (d657 3-run: 0.9806)")
-    ax.axvline(1000, color="#64748B", ls="-.", lw=1.0, alpha=0.7)
-    ax.text(1090, 0.9885, "Warm-start\n(ms=60, 3-run eval)", fontsize=7.5, color="#475569")
-    ax.set_title("Held-Out Eval Ratio (RL / Init FCM)", fontsize=10, fontweight="bold", color="#184480")
+    for label, xs, evs, _, _, col, mk, ls, lw in series:
+        ax.plot(xs, evs, color=col, lw=lw, ls=ls, marker=mk, ms=2.8, markevery=max(1, len(xs) // 12), label=label)
+    ax.axhline(0.9853, color="#64748B", ls="--", lw=1.0, alpha=0.65, label="Greedy-Heur (d657/run1: 0.9853)")
+    ax.axhline(0.9806, color="#DC2626", ls=":", lw=1.2, alpha=0.85, label="Greedy-Heur (d657 3-run: 0.9806)")
+    ax.set_ylim(0.970, 1.003)
+    ax.set_title("Primary Metric: Held-Out Eval (RL / Init)", fontsize=9.8, fontweight="bold", color="#184480")
     ax.set_xlabel("Training Iteration")
     ax.set_ylabel("Tour Length Ratio (lower = better)")
     ax.grid(alpha=0.28)
-    ax.legend(fontsize=7.3, loc="upper right")
+    ax.legend(fontsize=6.7, loc="upper right")
 
     # Panel B: Mean Moves
     ax = axes[1]
-    ax.plot(mlp_it, mlp_mv, color="#0284C7", lw=2.0, marker="o", ms=3.5, label="MLP PPO")
-    ax.plot(gat_it, gat_mv, color="#7C3AED", lw=2.0, marker="s", ms=3.0, label="GATv2 REINFORCE (1k -> 5k)")
-    ax.axvline(1000, color="#64748B", ls="-.", lw=1.0, alpha=0.7)
-    ax.set_title("Eval Shared-City Moves Taken", fontsize=10, fontweight="bold", color="#184480")
+    for label, xs, _, mvs, _, col, mk, ls, lw in series:
+        ax.plot(xs, mvs, color=col, lw=lw, ls=ls, marker=mk, ms=2.8, markevery=max(1, len(xs) // 12), label=label)
+    ax.set_title("Eval Shared-City Moves Taken", fontsize=9.8, fontweight="bold", color="#184480")
     ax.set_xlabel("Training Iteration")
     ax.set_ylabel("Mean Moves per Episode")
     ax.grid(alpha=0.28)
-    ax.legend(fontsize=8.0)
+    ax.legend(fontsize=6.9, loc="lower right")
 
     # Panel C: Policy Entropy
     ax = axes[2]
-    ax.plot(mlp_it, mlp_ent, color="#0284C7", lw=2.0, marker="o", ms=3.5, label="MLP PPO")
-    ax.plot(gat_it, gat_ent, color="#7C3AED", lw=2.0, marker="s", ms=3.0, label="GATv2 REINFORCE (1k -> 5k)")
-    ax.axvline(1000, color="#64748B", ls="-.", lw=1.0, alpha=0.7)
-    ax.set_title("Policy Entropy Annealing", fontsize=10, fontweight="bold", color="#184480")
+    for label, xs, _, _, ents, col, mk, ls, lw in series:
+        ax.plot(xs, ents, color=col, lw=lw, ls=ls, marker=mk, ms=2.8, markevery=max(1, len(xs) // 12), label=label)
+    ax.set_title("Policy Entropy Annealing", fontsize=9.8, fontweight="bold", color="#184480")
     ax.set_xlabel("Training Iteration")
     ax.set_ylabel("Action Entropy (nats)")
     ax.grid(alpha=0.28)
-    ax.legend(fontsize=8.0)
+    ax.legend(fontsize=6.9, loc="upper right")
 
-    fig.suptitle("Reallocator Training Dynamics: Fast PPO Convergence (MLP) vs. Extended REINFORCE Scaling (GATv2)",
-                 fontsize=11.5, fontweight="bold", color="#0F172A", y=1.02)
+    fig.suptitle("Reallocator Training & Convergence Dynamics Across All Variants (Legacy vs. Mixed Layouts, REINFORCE vs. PPO)",
+                 fontsize=11.2, fontweight="bold", color="#0F172A", y=1.02)
     fig.tight_layout()
     fig.savefig(OUT_DIR / "fig4_training_curves.png", bbox_inches="tight")
     plt.close(fig)

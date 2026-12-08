@@ -75,6 +75,82 @@ def _load_aco_ref() -> dict[str, dict[str, float]]:
         out[key] = m
     return out
 
+
+def _summarize_router_conv(label: str, rel_csv: str, status: str) -> list[str] | None:
+    p = RL_DIR / "checkpoints" / rel_csv
+    if not p.exists() or p.stat().st_size == 0:
+        return None
+    rows = list(csv.DictReader(open(p)))
+    if not rows:
+        return None
+    iters = [int(float(r["iter"])) for r in rows]
+    ev = [float(r["eval_greedy_over_nn_best"]) for r in rows]
+    ent = [float(r["entropy"]) for r in rows]
+    kls = [float(r["approx_kl"]) for r in rows if r.get("approx_kl") not in (None, "", "nan")]
+    best_i = int(np.argmin(ev))
+    max_it = iters[-1]
+    tail = [v for it, v in zip(iters, ev) if it >= max_it * 0.75]
+    early = [v for it, v in zip(iters, ev) if it < max_it * 0.75]
+    tail_gain = (min(early) - min(tail)) if early and tail else 0.0
+    tail_std = float(np.std(tail)) if tail else 0.0
+    kl_str = f"{kls[-1]:.1e}" if kls else "—"
+    return [
+        label,
+        f"{max_it:,}",
+        f"{ev[best_i]:.4f}\n(@{iters[best_i]:,})",
+        f"{ev[-1]:.4f}",
+        f"{tail_gain:+.4f}\n(&sigma;={tail_std:.4f})",
+        f"{ent[0]:.2f}&rarr;{ent[-1]:.2f}",
+        kl_str,
+        status,
+    ]
+
+
+def _summarize_realloc_conv(
+    label: str, rel_csvs: list[str], status: str, tail_iters: int = 500, pre_iters: int = 0
+) -> list[str] | None:
+    rows = []
+    offset = pre_iters
+    for rel in rel_csvs:
+        p = RL_DIR / "checkpoints" / rel
+        if not p.exists() or p.stat().st_size == 0:
+            continue
+        part = list(csv.DictReader(open(p)))
+        if not part:
+            continue
+        for r in part:
+            r2 = dict(r)
+            r2["_it"] = int(float(r["iter"])) + offset
+            rows.append(r2)
+        offset = rows[-1]["_it"]
+    if not rows:
+        return None
+    iters = [r["_it"] for r in rows]
+    ev = [float(r["eval_rl_over_init"]) for r in rows]
+    ent = [float(r["entropy"]) for r in rows]
+    kls = [float(r["approx_kl"]) for r in rows if r.get("approx_kl") not in (None, "", "nan")]
+    best_i = int(np.argmin(ev))
+    max_it = iters[-1]
+    earlier = [v for it, v in zip(iters, ev) if it <= max_it - tail_iters]
+    recent = [v for it, v in zip(iters, ev) if it > max_it - tail_iters]
+    if earlier and recent:
+        tail_gain = min(earlier) - min(recent)
+    else:
+        mid = max(1, len(ev) // 2)
+        tail_gain = min(ev[:mid]) - min(ev[mid:])
+    tail_std = float(np.std(recent)) if recent else 0.0
+    kl_str = f"{kls[-1]:.1e}" if kls else "—"
+    return [
+        label,
+        f"{max_it:,}",
+        f"{ev[best_i]:.4f}\n(@{iters[best_i]:,})",
+        f"{ev[-1]:.4f}",
+        f"{tail_gain:+.4f}\n(&sigma;={tail_std:.4f})",
+        f"{ent[0]:.2f}&rarr;{ent[-1]:.2f}",
+        kl_str,
+        status,
+    ]
+
 PRIMARY = colors.HexColor("#184480")
 ACCENT = colors.HexColor("#2D73B9")
 DARK = colors.HexColor("#1E293B")
@@ -445,11 +521,11 @@ def build_pdf():
     ))
 
     # ---- SECTION 4 ----
-    story.append(Paragraph("4. Training Dynamics, Clustered Layouts &amp; max_steps Analysis", s["h1"]))
+    story.append(Paragraph("4. Training Dynamics, Convergence Audit &amp; max_steps Analysis", s["h1"]))
     story.append(_figure(
         "fig4_training_curves.png",
-        "Figure 3: Training progression of MLP PPO (1k iters) vs. GATv2 REINFORCE (1k initial + 4k extended warm-start, max_steps=60). "
-        "Extended training unlocked GATv2's 1.19M capacity, dropping held-out eval RL/init from 0.9820 to 0.9741 before plateauing past iter 2,300.",
+        "Figure 3: Training and convergence curves across all reallocator variants (Legacy vs. Mixed layouts, REINFORCE vs. PPO). "
+        "GATv2 Mixed-PPO reaches the strongest held-out validation ratio (0.9738) in just 450 iterations (~5x faster than REINFORCE).",
         s, max_h=2.55 * inch,
     ))
 
@@ -462,6 +538,71 @@ def build_pdf():
         "GATv2's win rate from <b>20/40 &rarr; 29/40</b>. However, from iter 2,300 through iter 4,000, eval RL/init remained bit-for-bit "
         "flat at <b>0.974123 (25.33 moves)</b>—confirming REINFORCE reached a plateau where further iterations yield diminishing returns.",
         s["body"],
+    ))
+
+    story.append(Paragraph("4.2 Convergence Metrics &amp; Full Training Audit Across All Models and Variants", s["h2"]))
+    story.append(Paragraph(
+        "Because RL training losses (REINFORCE policy gradients and PPO clipped objectives) are non-stationary and cannot directly "
+        "measure tour quality, we track <b>deterministic held-out validation tour-length ratios</b> as our primary convergence and "
+        "checkpoint-selection metric across both pipeline stages, paired with secondary optimization-stability diagnostics:",
+        s["body"],
+    ))
+    story.append(_bullets([
+        "<b>Stage A (Intra-Cluster Routers) — Primary Metric (eval_greedy_over_nn_best):</b> Deterministic greedy tour length divided by the best Nearest-Neighbor tour length across held-out validation clusters (lower is better; &lt; 1.0 beats NN). Tracked alongside stochastic training ratio (<i>mean_len_over_nn_mean</i>), policy <i>entropy</i> (nats), critic <i>value</i> loss, and PPO <i>approx_kl / clip_frac</i>.",
+        "<b>Stage B (Shared-City Reallocators) — Primary Metric (eval_rl_over_init):</b> Deterministic greedy reallocated MATSP total tour length divided by initial FCM total tour length on held-out <i>d657</i> runs (run1 in legacy 1k; 3-run mean in extended/mixed runs), benchmarked against <i>eval_greedy_over_init</i> (0.9853 on run1; 0.9806 on 3-run d657). <b>best_model.pt</b> is saved whenever <i>eval_rl_over_init</i> sets a strictly new minimum.",
+        "<b>Formal Adaptive Plateau Rule (rl/mtp_rl/adaptive_runner.py):</b> A reallocator run is declared <b>converged / plateaued</b> when the best <i>eval_rl_over_init</i> in the final 500 iterations fails to beat the prior best by at least <b>&Delta; = 3&times;10&minus;4 (0.03%)</b>. Runs that still improve past this threshold automatically receive +500-iter fine-tuning extensions at half LR until plateau.",
+        "<b>Secondary Stability Diagnostics:</b> <i>mean_moves</i> (detects collapse to 0-move STOP policies), <i>entropy</i> (verifies smooth exploration annealing without collapse or blowup), and PPO <i>approx_kl</i> (enforces trust-region stability with early stopping at <i>target_kl</i> = 0.01 / 0.005).",
+    ], s))
+
+    router_conv_specs = [
+        ("MLP A2C v1 (single)", "single/log.csv", "Converged (overfit)"),
+        ("MLP A2C v1 (random)", "random/log.csv", "Converged (mild tail)"),
+        ("MLP A2C v2 (random_v2)", "random_v2/log.csv", "Converged"),
+        ("MLP PPO v2 (active router)", "ppo_v2/log.csv", "Strongly Converged"),
+        ("GATv2 REINF h64 (600)", "gat_reinforce_h64/log.csv", "Under-trained / Stalled"),
+        ("GATv2 PPO v2 CPU (2k)", "gat_ppo_v2/log.csv", "Unstable (superseded)"),
+        ("GATv2 PPO GPU (active)", "gat_ppo_gpu/log.csv", "Strongly Converged"),
+    ]
+    router_rows = [r for spec in router_conv_specs if (r := _summarize_router_conv(*spec)) is not None]
+    story.append(Paragraph("<b>Table 4.1 — Stage A Intra-Cluster Router Convergence Audit (Primary Metric: eval_greedy_over_nn_best)</b>", s["body"]))
+    story.append(_table(
+        ["Router Variant", "Iters", "Best Val\n(@ Iter)", "Final\nVal", "Last-25% Gain\n(&amp; Tail &sigma;)", "Entropy\n(Start&rarr;End)", "Final\nKL", "Convergence Verdict"],
+        router_rows,
+        [1.42 * inch, 0.48 * inch, 0.74 * inch, 0.50 * inch, 0.88 * inch, 0.78 * inch, 0.55 * inch, 1.30 * inch],
+        s,
+        highlight_cells={(3, 2), (3, 7), (6, 2), (6, 7)},
+    ))
+
+    realloc_conv_specs = [
+        ("MLP Legacy PPO (1k)", ["realloc_mlp_ppo/log.csv"], "Converged (early peak)", 500, 0),
+        ("MLP Mixed-PPO (350+800)", ["realloc_mlp_ppo_clustered/log.csv"], "Converged (plateaued)", 500, 350),
+        ("GATv2 Legacy REINF (1k)", ["realloc_gat_reinforce/log.csv"], "Under-trained (9 mv)", 500, 0),
+        ("GATv2 Legacy REINF (5k)", ["realloc_gat_reinforce/log.csv", "realloc_gat_reinforce_long/log.csv"], "Hard Plateau (flat)", 500, 0),
+        ("GATv2 Mixed-REINF (2.5k+0.5k)", ["realloc_gat_reinforce_clustered/log.csv", "realloc_gat_reinforce_clustered/ext_1/log.csv"], "Converged (ext_1 flat)", 500, 0),
+        ("GATv2 Mixed-PPO (1.2k)", ["realloc_gat_ppo_clustered/log.csv"], "Strongly Converged", 500, 0),
+    ]
+    realloc_rows = [r for spec in realloc_conv_specs if (r := _summarize_realloc_conv(*spec)) is not None]
+    story.append(Paragraph("<b>Table 4.2 — Stage B Shared-City Reallocator Convergence Audit (Primary Metric: eval_rl_over_init on held-out d657)</b>", s["body"]))
+    story.append(_table(
+        ["Reallocator Variant", "Iters", "Best Val\n(@ Iter)", "Final\nVal", "Last-500 Gain\n(&amp; Tail &sigma;)", "Entropy\n(Start&rarr;End)", "Final\nKL", "Convergence Verdict"],
+        realloc_rows,
+        [1.42 * inch, 0.48 * inch, 0.74 * inch, 0.50 * inch, 0.88 * inch, 0.78 * inch, 0.55 * inch, 1.30 * inch],
+        s,
+        highlight_cells={(5, 2), (5, 7)},
+    ))
+
+    story.append(_callout(
+        "Convergence Key Takeaways",
+        "<b>1. Production Routers Fully Converged:</b> Both active routers—<b>ppo_v2</b> (0.9196, tail &sigma;=0.0011, KL=4.8e-5) and "
+        "<b>gat_ppo_gpu</b> (0.9195, tail &sigma;=0.0011, KL=2.2e-6)—reached tight, stable plateaus; earlier unstable/short GAT runs "
+        "(<i>gat_reinforce_h64</i>, <i>gat_ppo_v2</i>) were superseded.<br/>"
+        "<b>2. GATv2 Mixed-PPO Converges ~5&times; Faster &amp; Lower Than REINFORCE:</b> Replacing episode-level REINFORCE with "
+        "per-step GAE PPO cut GATv2's time-to-optimum from <b>2,100–2,400 iters down to 450 iters</b>, achieving the best held-out "
+        "<i>d657</i> validation ratio of any reallocator (<b>0.9738</b>, repeated at iters 450, 500, 650, 700, 950, 1000; final KL=1.4e-6).<br/>"
+        "<b>3. Best-Checkpoint Selection Prevents Over-Training Drift:</b> Both MLP PPO runs peaked quickly (~100 iters into final stage) "
+        "before drifting slightly (+0.005–0.006) as entropy decayed; saving <i>best_model.pt</i> strictly on <i>eval_rl_over_init</i> "
+        "preserved the optimal policy across all variants.",
+        s,
     ))
 
     story.append(_figure(
@@ -483,7 +624,7 @@ def build_pdf():
         s, warn=True,
     ))
 
-    story.append(Paragraph("4.2 How max_steps Governs Reallocation Performance", s["h2"]))
+    story.append(Paragraph("4.3 How max_steps Governs Reallocation Performance", s["h2"]))
     story.append(_figure(
         "fig6_max_steps_ablation.png",
         "Figure 5: Simultaneous max_steps ablation (40 / 80 / 120 / 200) on run1 of all four TSPLIB benchmarks, "
